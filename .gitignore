@@ -1,0 +1,7 @@
+﻿*.pdb
+*.ilk
+*.obj
+*.suo
+.vs/
+bin/
+obj/
