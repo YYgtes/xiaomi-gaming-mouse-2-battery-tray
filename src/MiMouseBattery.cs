@@ -14,9 +14,9 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.1.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.3.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.1.3")]
+[assembly: System.Reflection.AssemblyVersion("1.1.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.4.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.4")]
 
 namespace MiMouseBattery
 {
@@ -502,7 +502,7 @@ namespace MiMouseBattery
         {
             Begin();
             W("=== 小米鼠标电量托盘 调试模式 ===");
-            W("程序版本 : 1.1.3");
+            W("程序版本 : 1.1.4");
             W("目标设备 : VID_2717 (Xiaomi) / 私有接口 Usage Page 0xFFEF / Report ID 5");
             if (!HidMi.IsOpen && !HidMi.Open())
             {
@@ -677,7 +677,7 @@ namespace MiMouseBattery
         public static int RunHelp()
         {
             Begin();
-            W("小米鼠标电量托盘 v1.1.3 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
+            W("小米鼠标电量托盘 v1.1.4 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
             W("");
             W("用法：");
             W("  小米鼠标电量.exe              正常启动，常驻托盘（默认）");
@@ -767,7 +767,8 @@ namespace MiMouseBattery
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         const string AppName = "MiMouseBatteryTray";
-        const string AppVersion = "1.1.3";
+        const string AppVersion = "1.1.4";
+        const string IconFont = "Segoe UI Black";
         const string RepoUrl = "https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray";
 
         internal static string RunKeyPath { get { return RunKey; } }
@@ -779,6 +780,7 @@ namespace MiMouseBattery
         readonly NotifyIcon tray = new NotifyIcon();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer debounce = new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer retry = new System.Windows.Forms.Timer();
         readonly ToolStripMenuItem autoItem;
         DeviceWatcher watcher;
         Icon currentIcon;
@@ -848,6 +850,7 @@ namespace MiMouseBattery
             {
                 timer.Stop();
                 debounce.Stop();
+                retry.Stop();
                 tray.Visible = false;
                 tray.Dispose();
                 if (watcher != null) watcher.Dispose();
@@ -870,11 +873,13 @@ namespace MiMouseBattery
             };
 
             timer.Interval = 30000;
-            timer.Tick += delegate { RefreshNow(false); };
+            timer.Tick += delegate { if (!Connected) StartProbe(); else RefreshNow(false); };
             timer.Start();
 
             debounce.Interval = 600;
-            debounce.Tick += delegate { debounce.Stop(); HidMi.Close(); RefreshNow(false); };
+            debounce.Tick += delegate { debounce.Stop(); StartProbe(); };
+
+            retry.Tick += delegate { retry.Stop(); StepProbe(); };
 
             try
             {
@@ -893,6 +898,37 @@ namespace MiMouseBattery
             debounce.Start();
         }
 
+        // 换模式（USB 有线 -> 2.4G）时设备要重新枚举/重新配对，几秒内读不到很正常。
+        // 所以插拔事件后不读一次就拉倒，而是按下面的节奏持续补试，直到读到为止。
+        static readonly int[] ProbeSteps = { 800, 1500, 2500, 4000, 6000, 9000, 12000 };
+        int probeIndex = 0;
+
+        void StartProbe()
+        {
+            retry.Stop();
+            probeIndex = 0;
+            HidMi.Close();          // 丢掉旧句柄，逼它重新枚举设备路径
+            RefreshNow(false);
+            if (Connected) return;
+            ScheduleNextProbe();
+        }
+
+        void StepProbe()
+        {
+            HidMi.Close();
+            RefreshNow(false);
+            if (Connected) { probeIndex = 0; return; }
+            ScheduleNextProbe();
+        }
+
+        void ScheduleNextProbe()
+        {
+            if (probeIndex >= ProbeSteps.Length) return;
+            retry.Interval = ProbeSteps[probeIndex];
+            probeIndex++;
+            retry.Start();
+        }
+
         void RefreshNow(bool manual)
         {            int l, s, t;
             BatteryState st;
@@ -905,6 +941,9 @@ namespace MiMouseBattery
                 temp = t;
                 lastGood = DateTime.Now;
             }
+            // 读不到时把轮询缩短到 5 秒，换模式 / 唤醒后能尽快自己恢复；正常时仍是 30 秒
+            int want = ok ? 30000 : 5000;
+            if (timer.Interval != want) timer.Interval = want;
             CheckLowBattery();
             UpdateUi();
             if (manual && tray.Visible) ShowBalloon();
@@ -998,68 +1037,98 @@ namespace MiMouseBattery
         {
             int size = GetSystemMetrics(49);
             if (size <= 0) size = 16;
-            using (Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+            using (Bitmap bmp = RenderIcon(lvl, st, ok, stale, size))
             {
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = TextRenderingHint.AntiAlias;
-                    g.Clear(Color.Transparent);
-
-                    Color bg;
-                    if (!ok) bg = Color.FromArgb(122, 122, 122);
-                    else if (st == 2) bg = Color.FromArgb(30, 144, 255);
-                    else if (lvl < 0) bg = Color.FromArgb(122, 122, 122);
-                    else if (lvl < LowBatteryThreshold) bg = Color.FromArgb(225, 60, 55);
-                    else if (lvl < 50) bg = Color.FromArgb(240, 150, 20);
-                    else bg = Color.FromArgb(60, 165, 80);
-                    if (ok && stale) bg = Color.FromArgb(150, bg);
-
-                    using (GraphicsPath path = RoundRect(0.5f, 0.5f, size - 1.5f, size - 1.5f, size / 4f))
-                    using (SolidBrush brush = new SolidBrush(bg))
-                    {
-                        g.FillPath(brush, path);
-                    }
-
-                    string text = ok ? (lvl < 0 ? "--" : lvl.ToString()) : "?";
-                    Font font = null;
-                    try
-                    {
-                        StringFormat sf = new StringFormat(StringFormat.GenericTypographic);
-                        sf.Alignment = StringAlignment.Center;
-                        sf.LineAlignment = StringAlignment.Center;
-                        sf.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
-
-                        float f = size * 0.95f;
-                        while (true)
-                        {
-                            Font cand = new Font("Segoe UI", f, FontStyle.Bold, GraphicsUnit.Pixel);
-                            SizeF sz = g.MeasureString(text, cand, new PointF(0, 0), sf);
-                            if ((sz.Width <= size - 1f && sz.Height <= size - 0.5f) || f <= 4f)
-                            {
-                                font = cand;
-                                break;
-                            }
-                            cand.Dispose();
-                            f -= 0.5f;
-                        }
-
-                        using (SolidBrush tb = new SolidBrush(Color.White))
-                        {
-                            g.DrawString(text, font, tb, new RectangleF(0, 0, size, size), sf);
-                        }
-                        sf.Dispose();
-                    }
-                    finally
-                    {
-                        if (font != null) font.Dispose();
-                    }
-                }
                 IntPtr h = bmp.GetHicon();
                 Icon ic = (Icon)Icon.FromHandle(h).Clone();
                 DestroyIcon(h);
                 return ic;
             }
+        }
+
+        // 托盘图标：一只简化的小鼠标（胶囊身 + 滚轮），身上写剩余电量
+        internal static Bitmap RenderIcon(int lvl, int st, bool ok, bool stale, int size)
+        {
+            Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                g.Clear(Color.Transparent);
+
+                Color body;
+                if (!ok) body = Color.FromArgb(120, 120, 120);
+                else if (st == 2) body = Color.FromArgb(28, 140, 255);
+                else if (lvl < 0) body = Color.FromArgb(120, 120, 120);
+                else if (lvl < LowBatteryThreshold) body = Color.FromArgb(225, 55, 50);
+                else if (lvl < 50) body = Color.FromArgb(238, 146, 16);
+                else body = Color.FromArgb(58, 165, 82);
+                if (ok && stale) body = Color.FromArgb(150, body);
+
+                float w = size * 0.78f;
+                float h = size * 0.96f;
+                float x = (size - w) / 2f;
+                float y = (size - h) / 2f;
+                float r = w * 0.44f;
+
+                using (GraphicsPath path = RoundRect(x, y, w, h, r))
+                using (SolidBrush brush = new SolidBrush(body))
+                {
+                    g.FillPath(brush, path);
+                }
+
+                // 滚轮：顶部一道小横杠，大尺寸才画，16px 下省略免得糊成一团
+                bool wheel = true;
+                if (wheel)
+                {
+                    float ww = w * 0.46f;
+                    float wh = Math.Max(1.5f, h * 0.10f);
+                    using (GraphicsPath wp = RoundRect(x + (w - ww) / 2f, y + h * (size >= 20 ? 0.10f : 0.055f), ww, wh, wh * 0.5f))
+                    using (SolidBrush wb = new SolidBrush(Color.FromArgb(210, 255, 255, 255)))
+                    {
+                        g.FillPath(wb, wp);
+                    }
+                }
+
+                string text = !ok ? "?" : (lvl < 0 ? "--" : lvl.ToString());
+                RectangleF area = size >= 20
+                    ? new RectangleF(x + w * 0.07f, y + h * 0.28f, w * 0.86f, h * 0.66f)
+                    : new RectangleF(x + w * 0.08f, y + h * 0.16f, w * 0.84f, h * 0.78f);
+
+                Font font = null;
+                try
+                {
+                    StringFormat sf = new StringFormat(StringFormat.GenericTypographic);
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+
+                    float f = h * (size >= 20 ? 0.56f : 0.86f);
+                    while (true)
+                    {
+                        Font cand = new Font(IconFont, f, FontStyle.Bold, GraphicsUnit.Pixel);
+                        SizeF sz = g.MeasureString(text, cand, new PointF(0, 0), sf);
+                        if ((sz.Width <= area.Width - 0.6f && sz.Height <= area.Height - 0.6f) || f <= 3.5f)
+                        {
+                            font = cand;
+                            break;
+                        }
+                        cand.Dispose();
+                        f -= 0.5f;
+                    }
+
+                    using (SolidBrush tb = new SolidBrush(Color.White))
+                    {
+                        g.DrawString(text, font, tb, area, sf);
+                    }
+                    sf.Dispose();
+                }
+                finally
+                {
+                    if (font != null) font.Dispose();
+                }
+            }
+            return bmp;
         }
 
         static GraphicsPath RoundRect(float x, float y, float w, float h, float r)
