@@ -14,9 +14,9 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.0.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.2.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.0.2")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.0")]
 
 namespace MiMouseBattery
 {
@@ -30,6 +30,9 @@ namespace MiMouseBattery
                 string a = args[0].Trim().ToLowerInvariant();
                 if (a == "--once" || a == "-1") Environment.Exit(Cli.RunOnce());
                 if (a == "--debug" || a == "-d") Environment.Exit(Cli.RunDebug());
+                if (a == "--status" || a == "-s") Environment.Exit(Cli.RunStatus());
+                if (a == "--dpi") Environment.Exit(Cli.RunSetDpi(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null));
+                if (a == "--rate") Environment.Exit(Cli.RunSetRate(args.Length > 1 ? args[1] : null));
                 if (a == "--help" || a == "-h" || a == "/?") Environment.Exit(Cli.RunHelp());
             }
 
@@ -234,6 +237,201 @@ namespace MiMouseBattery
             state = BatteryState.NoResponse;
             return false;
         }
+
+        /* ---------------- 灵敏度(DPI) / 回报率 ---------------- */
+
+        public const byte CmdProfileGet = 0x80;    // 128 读当前配置档
+        public const byte CmdDpiMode = 0x2B;       // 43  读档位数量/当前档/模式
+        public const byte CmdDpiSetMode = 0x2C;    // 44  写档位数量+模式
+        public const byte CmdDpiGet = 0x2D;        // 45  读某一档 DPI
+        public const byte CmdDpiSet = 0x2E;        // 46  写某一档 DPI
+        public const byte CmdRateGet = 0x25;       // 37  读回报率
+        public const byte CmdRateSet = 0x26;       // 38  写回报率
+
+        static byte profileId = 1;
+
+        public struct DpiInfo
+        {
+            public byte Total;     // 启用档位数量（5 档）
+            public byte Mode;      // 2 默认 / 3 性能 / 4 竞技
+        }
+
+        public struct DpiLevel
+        {
+            public byte Index;
+            public int Value;      // DPI
+            public bool EnableY;   // 是否 X/Y 分开
+            public int ValueY;
+            public byte R, G, B;   // 该档灯光颜色
+        }
+
+        public struct RateInfo
+        {
+            public byte Code;      // 1/2/4/8/16/32/64 -> 125..8000Hz
+            public byte Mode;
+            public byte MotionSync;
+        }
+
+        /* 带负载的原始读写：负载从第 4 字节开始（[3]=长度） */
+        public static byte[] RawEx(byte dev, byte cmd, byte[] payload)
+        {
+            if (handle == IntPtr.Zero && !Open()) return null;
+            byte[] send = new byte[PacketSize];
+            send[0] = ReportId;
+            send[1] = dev;
+            send[2] = cmd;
+            if (payload != null)
+            {
+                int n = payload.Length;
+                if (n > PacketSize - 3) n = PacketSize - 3;
+                for (int i = 0; i < n; i++) send[3 + i] = payload[i];
+            }
+            if (!HidD_SetFeature(handle, send, PacketSize)) return null;
+            Thread.Sleep(110);
+            byte[] rec = new byte[PacketSize];
+            rec[0] = ReportId;
+            if (!HidD_GetFeature(handle, rec, PacketSize)) return null;
+            return rec;
+        }
+
+        static bool CmdOk(byte[] r, byte cmd)
+        {
+            if (r == null || r[2] != cmd) return false;
+            byte s = r[1];
+            return s == 0 || s == 1 || s == 0x11 || s == 0x60;   // 0x11 = 写入受理
+        }
+
+        /* 读当前配置档号（配置档 id 通常为 1） */
+        public static byte ProfileId
+        {
+            get
+            {
+                if (handle == IntPtr.Zero) return profileId;
+                byte[] r = RawEx(preferredDev, CmdProfileGet, null);
+                if (CmdOk(r, CmdProfileGet)) profileId = r[4];
+                return profileId;
+            }
+        }
+
+        public static bool TryReadDpiInfo(out DpiInfo info)
+        {
+            info = new DpiInfo();
+            if (handle == IntPtr.Zero && !Open()) return false;
+            byte[] r = RawEx(preferredDev, CmdDpiMode, new byte[] { 1, ProfileId });
+            if (!CmdOk(r, CmdDpiMode) || r[3] < 3) return false;
+            info.Total = r[5];
+            info.Mode = r[6];
+            if (info.Total == 0 || info.Total > 8) return false;
+            return true;
+        }
+
+        public static bool TryReadDpiLevel(byte index, out DpiLevel lv)
+        {
+            lv = new DpiLevel();
+            if (handle == IntPtr.Zero && !Open()) return false;
+            byte[] r = RawEx(preferredDev, CmdDpiGet, new byte[] { 2, ProfileId, index });
+            if (!CmdOk(r, CmdDpiGet) || r[3] < 9) return false;
+            lv.Index = r[5];
+            lv.Value = r[6] | (r[7] << 8);
+            lv.R = r[8];
+            lv.G = r[9];
+            lv.B = r[10];
+            lv.EnableY = r[11] == 1;
+            lv.ValueY = r[12] | (r[13] << 8);
+            if (lv.Value < 100) return false;
+            return true;
+        }
+
+        /* 写某一档 DPI，其余字段（颜色、X/Y 分开、Y 值）原样保留；写完回读校验 */
+        public static bool TryWriteDpiLevel(byte index, int value, DpiLevel keep)
+        {
+            if (value < 100 || value > 6000) return false;
+            if (handle == IntPtr.Zero && !Open()) return false;
+            byte[] p = new byte[] {
+                10, ProfileId, index,
+                (byte)(value & 0xFF), (byte)((value >> 8) & 0xFF),
+                keep.R, keep.G, keep.B,
+                (byte)(keep.EnableY ? 1 : 0),
+                (byte)(keep.ValueY & 0xFF), (byte)((keep.ValueY >> 8) & 0xFF)
+            };
+            byte[] r = RawEx(preferredDev, CmdDpiSet, p);
+            if (!CmdOk(r, CmdDpiSet)) return false;
+            Thread.Sleep(120);
+            DpiLevel back;
+            if (!TryReadDpiLevel(index, out back)) return false;
+            return back.Value == value;
+        }
+
+        public static bool TryReadRate(out RateInfo ri)
+        {
+            ri = new RateInfo();
+            if (handle == IntPtr.Zero && !Open()) return false;
+            byte[] r = RawEx(preferredDev, CmdRateGet, new byte[] { 1, ProfileId });
+            if (!CmdOk(r, CmdRateGet) || r[3] < 5) return false;
+            ri.Code = r[6];
+            ri.Mode = r[9];
+            ri.MotionSync = r[10];
+            return ri.Code > 0;
+        }
+
+        /* 写回报率，保留原有模式与运动同步；写完回读校验 */
+        public static bool TryWriteRate(byte code, byte mode, byte motionSync)
+        {
+            if (code == 0) return false;
+            if (handle == IntPtr.Zero && !Open()) return false;
+            byte[] p = new byte[] { 7, ProfileId, 7, code, 0, 0, mode, motionSync };
+            byte[] r = RawEx(preferredDev, CmdRateSet, p);
+            if (r == null || r[2] != CmdRateSet) return false;
+            byte s = r[1];
+            if (!(s == 0 || s == 1 || s == 0x11 || s == 0x60)) return false;
+            Thread.Sleep(150);
+            RateInfo back;
+            if (!TryReadRate(out back)) return false;
+            return back.Code == code;
+        }
+    }
+
+    /* ---------------- 档位 / 回报率取值表 ---------------- */
+    static class Rates
+    {
+        public static readonly int[] Hz = { 125, 250, 500, 1000, 2000, 4000, 8000 };
+        public static readonly byte[] Code = { 1, 2, 4, 8, 16, 32, 64 };
+
+        public static byte CodeOf(int hz)
+        {
+            for (int i = 0; i < Hz.Length; i++) if (Hz[i] == hz) return Code[i];
+            return 0;
+        }
+
+        public static int HzOf(byte code)
+        {
+            for (int i = 0; i < Code.Length; i++) if (Code[i] == code) return Hz[i];
+            return 0;
+        }
+
+        public static string Text(byte code)
+        {
+            int hz = HzOf(code);
+            return hz > 0 ? hz + "Hz" : ("未知(" + code + ")");
+        }
+    }
+
+    static class Dpi
+    {
+        public const int MinValue = 100;
+        public const int MaxValue = 6000;
+        public static readonly int[] Presets = { 400, 800, 1000, 1200, 1600, 2000, 2400, 3200, 4000, 4800, 6000 };
+
+        public static string ModeText(byte mode)
+        {
+            switch (mode)
+            {
+                case 2: return "默认模式";
+                case 3: return "性能模式";
+                case 4: return "竞技模式";
+                default: return "模式 " + mode;
+            }
+        }
     }
 
     /* ---------------- 命令行模式 ---------------- */
@@ -303,7 +501,7 @@ namespace MiMouseBattery
         {
             Begin();
             W("=== 小米鼠标电量托盘 调试模式 ===");
-            W("程序版本 : 1.0.2");
+            W("程序版本 : 1.1.0");
             W("目标设备 : VID_2717 (Xiaomi) / 私有接口 Usage Page 0xFFEF / Report ID 5");
             if (!HidMi.IsOpen && !HidMi.Open())
             {
@@ -323,6 +521,17 @@ namespace MiMouseBattery
                 }
             }
             W("");
+            W("DPI / 回报率 原始报告：");
+            byte[] p80 = null;
+            byte[] r80 = HidMi.RawEx(1, HidMi.CmdProfileGet, p80);
+            W("  cmd=0x80(配置档) -> " + (r80 == null ? "(读取失败)" : BitConverter.ToString(r80)));
+            byte[] r2b = HidMi.RawEx(1, HidMi.CmdDpiMode, new byte[] { 1, 1 });
+            W("  cmd=0x2B(档位状态) -> " + (r2b == null ? "(读取失败)" : BitConverter.ToString(r2b)));
+            byte[] r25 = HidMi.RawEx(1, HidMi.CmdRateGet, new byte[] { 1, 1 });
+            W("  cmd=0x25(回报率)   -> " + (r25 == null ? "(读取失败)" : BitConverter.ToString(r25)));
+            byte[] r2d = HidMi.RawEx(1, HidMi.CmdDpiGet, new byte[] { 2, 1, 0 });
+            W("  cmd=0x2D(档位1)    -> " + (r2d == null ? "(读取失败)" : BitConverter.ToString(r2d)));
+            W("");
             int l, s, t;
             BatteryState st;
             bool ok = HidMi.TryReadBattery(out l, out s, out t, out st);
@@ -330,17 +539,112 @@ namespace MiMouseBattery
             return ok ? 0 : 1;
         }
 
+        public static int RunStatus()
+        {
+            Begin();
+            int l, s, t;
+            BatteryState st;
+            if (!HidMi.TryReadBattery(out l, out s, out t, out st))
+            {
+                W("电量   : 读不到（" + (st == BatteryState.NoDevice ? "未检测到接收器" : "鼠标无响应") + "）");
+                return 1;
+            }
+            W("电量   : " + l + "%" + (s == 2 ? "（充电中）" : "") + (t >= 0 ? "，电池温度 " + t + "℃" : ""));
+
+            HidMi.DpiInfo di;
+            if (HidMi.TryReadDpiInfo(out di))
+            {
+                W("档位   : 共 " + di.Total + " 档（" + Dpi.ModeText(di.Mode) + "），按鼠标 DPI 键切换");
+                for (byte i = 0; i < di.Total; i++)
+                {
+                    HidMi.DpiLevel lv;
+                    if (HidMi.TryReadDpiLevel(i, out lv))
+                        W(string.Format("  档位{0} : {1} DPI", i + 1, lv.Value));
+                }
+            }
+            else W("档位   : 读不到");
+
+            HidMi.RateInfo ri;
+            if (HidMi.TryReadRate(out ri))
+                W("回报率 : " + Rates.Text(ri.Code) + (ri.MotionSync == 1 ? "（运动同步开）" : ""));
+            else W("回报率 : 读不到");
+            return 0;
+        }
+
+        public static int RunSetDpi(string arg, string levelArg)
+        {
+            Begin();
+            int v = 0;
+            try { v = int.Parse((arg == null ? "" : arg.Trim())); }
+            catch { }
+            if (v < Dpi.MinValue || v > Dpi.MaxValue)
+            {
+                E("DPI 需在 " + Dpi.MinValue + " ~ " + Dpi.MaxValue + " 之间，例如：--dpi 1600 2");
+                return 2;
+            }
+            HidMi.DpiInfo di;
+            if (!HidMi.TryReadDpiInfo(out di)) { E("读不到档位信息（鼠标可能已关机或休眠）"); return 1; }
+
+            int levelNo = 1;
+            if (levelArg != null)
+            {
+                try { levelNo = int.Parse(levelArg.Trim()); }
+                catch { levelNo = 0; }
+                if (levelNo < 1 || levelNo > di.Total)
+                {
+                    E("档位号需在 1 ~ " + di.Total + " 之间");
+                    return 2;
+                }
+            }
+            byte index = (byte)(levelNo - 1);
+
+            HidMi.DpiLevel lv;
+            if (!HidMi.TryReadDpiLevel(index, out lv)) { E("读不到第 " + levelNo + " 档的 DPI"); return 1; }
+            bool ok = HidMi.TryWriteDpiLevel(index, v, lv);
+            W("第 " + levelNo + " 档 DPI：" + lv.Value + " -> " + v + (ok ? "  已生效" : "  写入失败"));
+            if (!ok) { E("写入失败：设备拒绝该数值，或写入后回读不一致"); return 1; }
+            return 0;
+        }
+
+        public static int RunSetRate(string arg)
+        {
+            Begin();
+            string t = arg == null ? "" : arg.Trim().ToLowerInvariant().Replace("hz", "");
+            int hz = 0;
+            try { hz = int.Parse(t); }
+            catch { }
+            byte code = Rates.CodeOf(hz);
+            if (code == 0)
+            {
+                E("回报率只支持 125 / 250 / 500 / 1000 / 2000 / 4000 / 8000 Hz，例如：--rate 1000");
+                return 2;
+            }
+            HidMi.RateInfo ri;
+            if (!HidMi.TryReadRate(out ri)) { E("读不到当前回报率（鼠标可能已关机或休眠）"); return 1; }
+            if (hz > 1000 && ri.Mode == 2) { E("当前为默认模式，最高 1000Hz；请先在网页驱动里切到性能/竞技模式"); return 3; }
+            if (hz == 8000 && ri.Mode == 3) { E("当前为性能模式，不支持 8000Hz；请先切到竞技模式"); return 3; }
+            bool ok = HidMi.TryWriteRate(code, ri.Mode, ri.MotionSync);
+            W("回报率：" + Rates.Text(ri.Code) + " -> " + hz + "Hz" + (ok ? "  已生效" : "  写入失败"));
+            if (!ok) { E("写入失败：设备拒绝，或写入后回读不一致"); return 1; }
+            return 0;
+        }
+
         public static int RunHelp()
         {
             Begin();
-            W("小米鼠标电量托盘 v1.0.2 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量显示");
+            W("小米鼠标电量托盘 v1.1.0 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
             W("");
             W("用法：");
-            W("  小米鼠标电量.exe            正常启动，常驻托盘（默认）");
-            W("  小米鼠标电量.exe --once     只读一次电量，输出百分比后退出（读不到输出 -1）");
-            W("  小米鼠标电量.exe --debug    打印原始 HID 报告，便于适配其它型号时排查");
-            W("  小米鼠标电量.exe --help     显示本帮助");
+            W("  小米鼠标电量.exe              正常启动，常驻托盘（默认）");
+            W("  小米鼠标电量.exe --once       只读一次电量，输出百分比后退出（读不到输出 -1）");
+            W("  小米鼠标电量.exe --status     输出电量、各档 DPI、档位数量、回报率");
+            W("  小米鼠标电量.exe --dpi 1600   把第 1 档 DPI 改成 1600（100~6000）");
+            W("  小米鼠标电量.exe --dpi 1600 3 把第 3 档 DPI 改成 1600");
+            W("  小米鼠标电量.exe --rate 1000  把回报率改成 1000Hz（125/250/500/1000/2000/4000/8000）");
+            W("  小米鼠标电量.exe --debug      打印原始 HID 报告，便于适配其它型号时排查");
+            W("  小米鼠标电量.exe --help       显示本帮助");
             W("");
+            W("说明：DPI 改动只作用于指定档位（默认第 1 档）；切换档位请按鼠标上的 DPI 键。");
             W("--once 便于被脚本或其它工具（Rainmeter、TrafficMonitor）调用。");
             return 0;
         }
@@ -415,7 +719,7 @@ namespace MiMouseBattery
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string AppName = "MiMouseBatteryTray";
-        const string AppVersion = "1.0.2";
+        const string AppVersion = "1.1.0";
         const string RepoUrl = "https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray";
 
         const int LowBatteryThreshold = 20;
@@ -447,6 +751,10 @@ namespace MiMouseBattery
             refresh.Click += delegate { RefreshNow(true); };
             menu.Items.Add(refresh);
 
+            ToolStripMenuItem tuning = new ToolStripMenuItem("灵敏度 (DPI) 与回报率…");
+            tuning.Click += delegate { OpenTuning(); };
+            menu.Items.Add(tuning);
+
             autoItem = new ToolStripMenuItem("开机自动启动");
             autoItem.Checked = IsAutoStart();
             autoItem.Click += delegate { SetAutoStart(autoItem.Checked); };
@@ -460,7 +768,8 @@ namespace MiMouseBattery
                     "适配型号：小米电竞鼠标 2（Mi Gaming Mouse 2）\n" +
                     "接收器：Mi Gaming Mouse 2 Receiver\n" +
                     "USB ID：VID_2717 / PID_5111\n\n" +
-                    "命令行：--once 读一次电量、--debug 查看原始报告\n\n" +
+                    "命令行：--once 读电量、--status 查 DPI/回报率\n" +
+                    "--dpi 1600 改当前档 DPI、--rate 1000 改回报率\n\n" +
                     RepoUrl,
                     "关于",
                     MessageBoxButtons.OK,
@@ -516,8 +825,7 @@ namespace MiMouseBattery
         }
 
         void RefreshNow(bool manual)
-        {
-            int l, s, t;
+        {            int l, s, t;
             BatteryState st;
             bool ok = HidMi.TryReadBattery(out l, out s, out t, out st);
             state = st;
@@ -531,6 +839,15 @@ namespace MiMouseBattery
             CheckLowBattery();
             UpdateUi();
             if (manual && tray.Visible) ShowBalloon();
+        }
+
+        void OpenTuning()
+        {
+            using (SettingsForm f = new SettingsForm())
+            {
+                f.ShowDialog();
+            }
+            RefreshNow(false);
         }
 
         void CheckLowBattery()
@@ -712,6 +1029,247 @@ namespace MiMouseBattery
             catch (Exception ex)
             {
                 MessageBox.Show("设置开机自启失败：" + ex.Message, "小米电竞鼠标 2 电量");
+            }
+        }
+    }
+
+    /* ---------------- 灵敏度(DPI) / 回报率 设置窗口 ---------------- */
+    class SettingsForm : Form
+    {
+        const int MaxLevels = 5;
+
+        readonly Label head = new Label();
+        readonly Label[] nowLabels = new Label[MaxLevels];
+        readonly ComboBox[] dpiBoxes = new ComboBox[MaxLevels];
+        readonly ComboBox rateBox = new ComboBox();
+        readonly Label rateNow = new Label();
+        readonly Label hint = new Label();
+
+        HidMi.DpiInfo info;
+        readonly HidMi.DpiLevel[] levels = new HidMi.DpiLevel[MaxLevels];
+        HidMi.RateInfo rate;
+        bool ok;
+
+        public SettingsForm()
+        {
+            Text = "小米电竞鼠标 2 · 灵敏度与回报率";
+            ClientSize = new Size(430, 462);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            ShowIcon = false;
+            BackColor = Color.White;
+
+            head.SetBounds(14, 12, 402, 24);
+            head.Font = new Font(Font, FontStyle.Bold);
+            Controls.Add(head);
+
+            GroupBox dpiGroup = new GroupBox();
+            dpiGroup.Text = "各档 DPI（这里改数值，切档请按鼠标上的 DPI 键）";
+            dpiGroup.SetBounds(14, 42, 402, 268);
+            Controls.Add(dpiGroup);
+
+            for (int i = 0; i < MaxLevels; i++)
+            {
+                Label l1 = new Label();
+                l1.Text = "档位" + (i + 1);
+                l1.SetBounds(14, 28 + i * 44, 46, 22);
+                dpiGroup.Controls.Add(l1);
+
+                ComboBox cb = new ComboBox();
+                cb.DropDownStyle = ComboBoxStyle.DropDownList;
+                cb.SetBounds(64, 24 + i * 44, 120, 24);
+                dpiGroup.Controls.Add(cb);
+                dpiBoxes[i] = cb;
+
+                Label l2 = new Label();
+                l2.Text = "";
+                l2.SetBounds(196, 28 + i * 44, 190, 22);
+                dpiGroup.Controls.Add(l2);
+                nowLabels[i] = l2;
+            }
+
+            GroupBox rateGroup = new GroupBox();
+            rateGroup.Text = "回报率（每秒向电脑上报的次数）";
+            rateGroup.SetBounds(14, 318, 402, 76);
+            Controls.Add(rateGroup);
+
+            rateBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            rateBox.SetBounds(14, 28, 120, 24);
+            rateGroup.Controls.Add(rateBox);
+
+            rateNow.SetBounds(146, 32, 240, 22);
+            rateGroup.Controls.Add(rateNow);
+
+            hint.SetBounds(14, 400, 402, 34);
+            hint.ForeColor = Color.FromArgb(90, 90, 90);
+            hint.Text = "改完按鼠标上的 DPI 键切到该档即生效；默认模式最高 1000Hz，性能模式不支持 8000Hz。";
+            Controls.Add(hint);
+
+            Button apply = new Button();
+            apply.Text = "应用";
+            apply.SetBounds(150, 432, 80, 26);
+            apply.Click += delegate { Apply(); };
+            Controls.Add(apply);
+
+            Button reload = new Button();
+            reload.Text = "重新读取";
+            reload.SetBounds(238, 432, 80, 26);
+            reload.Click += delegate { LoadState(); };
+            Controls.Add(reload);
+
+            Button close = new Button();
+            close.Text = "关闭";
+            close.SetBounds(326, 432, 80, 26);
+            close.Click += delegate { Close(); };
+            Controls.Add(close);
+
+            LoadState();
+        }
+
+        void LoadState()
+        {
+            Cursor = Cursors.WaitCursor;
+            try
+            {
+                ok = HidMi.TryReadDpiInfo(out info);
+                if (ok)
+                {
+                    if (info.Total > MaxLevels) info.Total = (byte)MaxLevels;
+                }
+                for (int i = 0; i < MaxLevels; i++)
+                {
+                    levels[i] = new HidMi.DpiLevel();
+                    if (ok && i < info.Total) HidMi.TryReadDpiLevel((byte)i, out levels[i]);
+                }
+                ok = ok && levels[0].Value > 0;
+                HidMi.TryReadRate(out rate);
+
+                if (!ok)
+                {
+                    head.Text = "读不到设备：请确认鼠标已开机，并试拔插一次接收器";
+                    head.ForeColor = Color.Firebrick;
+                    for (int i = 0; i < MaxLevels; i++)
+                    {
+                        dpiBoxes[i].Enabled = false;
+                        nowLabels[i].Text = "";
+                    }
+                    rateBox.Enabled = false;
+                    rateNow.Text = "读不到";
+                    return;
+                }
+
+                head.ForeColor = Color.Black;
+                head.Text = "共 " + info.Total + " 档 · " + Dpi.ModeText(info.Mode) + " · 用鼠标 DPI 键切换档位";
+
+                for (int i = 0; i < MaxLevels; i++)
+                {
+                    FillDpiBox(dpiBoxes[i], levels[i].Value);
+                    if (i < info.Total && levels[i].Value > 0)
+                    {
+                        nowLabels[i].Text = "现 " + levels[i].Value + " DPI";
+                        nowLabels[i].ForeColor = Color.FromArgb(110, 110, 110);
+                        dpiBoxes[i].Enabled = true;
+                    }
+                    else
+                    {
+                        nowLabels[i].Text = "该档未启用";
+                        nowLabels[i].ForeColor = Color.FromArgb(160, 160, 160);
+                        dpiBoxes[i].Enabled = false;
+                    }
+                }
+
+                FillRateBox(rateBox, Rates.HzOf(rate.Code));
+                rateNow.Text = "当前 " + Rates.Text(rate.Code) + (rate.MotionSync == 1 ? "（运动同步开）" : "");
+                rateBox.Enabled = true;
+            }
+            finally { Cursor = Cursors.Default; }
+        }
+
+        static void FillDpiBox(ComboBox cb, int current)
+        {
+            cb.Items.Clear();
+            bool has = false;
+            for (int i = 0; i < Dpi.Presets.Length; i++)
+            {
+                cb.Items.Add(Dpi.Presets[i] + " DPI");
+                if (Dpi.Presets[i] == current) has = true;
+            }
+            if (current > 0 && !has) cb.Items.Add(current + " DPI");
+            cb.SelectedItem = current + " DPI";
+            if (cb.SelectedIndex < 0) cb.SelectedIndex = 0;
+        }
+
+        static void FillRateBox(ComboBox cb, int current)
+        {
+            cb.Items.Clear();
+            for (int i = 0; i < Rates.Hz.Length; i++) cb.Items.Add(Rates.Hz[i] + " Hz");
+            if (current > 0) cb.SelectedItem = current + " Hz";
+            if (cb.SelectedIndex < 0) cb.SelectedIndex = 0;
+        }
+
+        static int ComboNumber(ComboBox cb)
+        {
+            string s = cb.SelectedItem == null ? "" : cb.SelectedItem.ToString();
+            int n = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c >= '0' && c <= '9') n = n * 10 + (c - '0');
+                else if (n > 0) break;
+            }
+            return n;
+        }
+
+        void Apply()
+        {
+            if (!ok)
+            {
+                MessageBox.Show("还没读到设备状态，先点「重新读取」。", "小米电竞鼠标 2");
+                return;
+            }
+
+            Cursor = Cursors.WaitCursor;
+            int changed = 0;
+            string errs = "";
+            try
+            {
+                for (int i = 0; i < info.Total && i < MaxLevels; i++)
+                {
+                    if (!dpiBoxes[i].Enabled) continue;
+                    int want = ComboNumber(dpiBoxes[i]);
+                    if (want < Dpi.MinValue || want > Dpi.MaxValue)
+                    {
+                        errs += "档位" + (i + 1) + "：数值需在 " + Dpi.MinValue + "~" + Dpi.MaxValue + "\r\n";
+                        continue;
+                    }
+                    if (want == levels[i].Value) continue;
+                    if (HidMi.TryWriteDpiLevel((byte)i, want, levels[i])) changed++;
+                    else errs += "档位" + (i + 1) + "：写入失败\r\n";
+                }
+                int wantHz = ComboNumber(rateBox);
+                byte code = Rates.CodeOf(wantHz);
+                if (code == 0) errs += "回报率：不支持的数值\r\n";
+                else if (code != rate.Code)
+                {
+                    if (HidMi.TryWriteRate(code, rate.Mode, rate.MotionSync)) changed++;
+                    else errs += "回报率：写入失败（默认模式最高 1000Hz，性能模式不支持 8000Hz）\r\n";
+                }
+            }
+            finally { Cursor = Cursors.Default; }
+
+            LoadState();
+
+            if (errs.Length == 0)
+            {
+                MessageBox.Show("已写入 " + changed + " 项修改，立即生效。\r\n可用 小米鼠标电量.exe --status 复查。",
+                    "小米电竞鼠标 2", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                MessageBox.Show("以下修改没有成功：\r\n\r\n" + errs + "\r\n请确认鼠标已开机、未被网页驱动占用后重试。",
+                    "小米电竞鼠标 2", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
     }
