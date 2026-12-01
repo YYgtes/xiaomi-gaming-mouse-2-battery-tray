@@ -35,13 +35,15 @@
 - **改回报率**：125 / 250 / 500 / 1000 / 2000 / 4000 / 8000 Hz 直接切，写之前会按当前模式校验（默认模式最高 1000Hz）
 - 命令行模式：`--status` 读全部状态、`--dpi` / `--rate` 直接改设置、`--once` 输出电量、`--debug` 打印原始 HID 报文
 - 可选「开机自动启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，删掉该值即取消）
+- **菜单里的「开机自动启动」会显示当前勾选状态**（每次打开菜单都按注册表真实值重画；程序被移动后还会自动把自启路径改回当前 exe）
+- 命令行 `--autostart` 也能查 / 开关自启，不用点菜单
 - 单实例运行，不占任务栏位置、不弹窗、不联网、不上传任何数据
 - 写设置前会**先读后写、写完回读校验**，不符就报错，不会静默改坏
 - **不做的事**：不改灯效 RGB、不删改配置文件、不刷新固件
 
 ## 下载
 
-到 [**Releases**](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases/latest) 下载 `MiMouseBattery-v1.1.0.exe`（单文件约 33 KB，双击即用，无需安装、无需管理员权限）。
+到 [**Releases**](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases/latest) 下载 `MiMouseBattery-v1.1.1.exe`（单文件约 35 KB，双击即用，无需安装、无需管理员权限）。
 
 也可以直接用仓库里的 [`dist/小米鼠标电量.exe`](dist/小米鼠标电量.exe)。
 
@@ -65,6 +67,11 @@ $v = .\小米鼠标电量.exe --once | Out-String
 
 # 把回报率改成 1000Hz（125/250/500/1000/2000/4000/8000）
 .\小米鼠标电量.exe --rate 1000
+
+# 查开机自启状态 / 开关自启
+.\小米鼠标电量.exe --autostart
+.\小米鼠标电量.exe --autostart on
+.\小米鼠标电量.exe --autostart off
 
 # 打印原始 HID 报告，适配其它型号 / 排查问题时用
 .\小米鼠标电量.exe --debug
@@ -148,6 +155,13 @@ build.cmd
 [MIT](LICENSE)
 
 ## 更新记录
+
+### v1.1.1（2026-12-01）
+
+- 托盘菜单里的「开机自动启动」**显示勾选状态**：每次展开菜单都按注册表真实值重画，不再只在启动时算一次
+- 自启项指向旧路径时（程序被挪过位置）**自动修正**：启动后与打开菜单时都会把它改回当前 exe
+- 新增命令行 `--autostart`（查看状态）、`--autostart on|off`（开关）
+- 状态输出会打印注册表里真实的启动命令，指向不对时给出提示
 
 ### v1.1.0（2026-12-01）
 

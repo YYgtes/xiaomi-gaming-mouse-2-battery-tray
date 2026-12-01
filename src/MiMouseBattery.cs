@@ -14,9 +14,9 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.1")]
 
 namespace MiMouseBattery
 {
@@ -33,6 +33,7 @@ namespace MiMouseBattery
                 if (a == "--status" || a == "-s") Environment.Exit(Cli.RunStatus());
                 if (a == "--dpi") Environment.Exit(Cli.RunSetDpi(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null));
                 if (a == "--rate") Environment.Exit(Cli.RunSetRate(args.Length > 1 ? args[1] : null));
+                if (a == "--autostart") Environment.Exit(Cli.RunAutoStart(args.Length > 1 ? args[1] : null));
                 if (a == "--help" || a == "-h" || a == "/?") Environment.Exit(Cli.RunHelp());
             }
 
@@ -501,7 +502,7 @@ namespace MiMouseBattery
         {
             Begin();
             W("=== 小米鼠标电量托盘 调试模式 ===");
-            W("程序版本 : 1.1.0");
+            W("程序版本 : 1.1.1");
             W("目标设备 : VID_2717 (Xiaomi) / 私有接口 Usage Page 0xFFEF / Report ID 5");
             if (!HidMi.IsOpen && !HidMi.Open())
             {
@@ -629,10 +630,43 @@ namespace MiMouseBattery
             return 0;
         }
 
+        public static int RunAutoStart(string arg)
+        {
+            Begin();
+            string t = arg == null ? "" : arg.Trim().ToLowerInvariant();
+            if (t == "" || t == "status" || t == "?")
+            {
+                bool on = TrayApp.IsAutoStart();
+                W("开机自动启动：" + (on ? "已开启（菜单里会打勾）" : "未开启（菜单里不打勾）"));
+                W("注册表项    ：HKCU\\" + TrayApp.RunKeyPath + "\\" + TrayApp.RunValueName);
+                W("当前值      ：" + (on ? TrayApp.AutoStartRaw() : "（无）"));
+                if (on && !TrayApp.AutoStartPointsHere())
+                    W("注意        ：该项指向的不是当前这个 exe，菜单打开时会自动改回当前路径");
+                return 0;
+            }
+            if (t == "on" || t == "1" || t == "true")
+            {
+                TrayApp.SetAutoStart(true);
+                bool ok = TrayApp.AutoStartPointsHere();
+                W("开机自动启动：" + (ok ? "已开启" : "开启失败"));
+                return ok ? 0 : 1;
+            }
+            if (t == "off" || t == "0" || t == "false")
+            {
+                TrayApp.SetAutoStart(false);
+                bool ok = !TrayApp.IsAutoStart();
+                W("开机自动启动：" + (ok ? "已关闭" : "关闭失败"));
+                return ok ? 0 : 1;
+            }
+            E("用法：--autostart            查看是否开启");
+            E("      --autostart on|off     开启 / 关闭");
+            return 2;
+        }
+
         public static int RunHelp()
         {
             Begin();
-            W("小米鼠标电量托盘 v1.1.0 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
+            W("小米鼠标电量托盘 v1.1.1 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
             W("");
             W("用法：");
             W("  小米鼠标电量.exe              正常启动，常驻托盘（默认）");
@@ -641,6 +675,8 @@ namespace MiMouseBattery
             W("  小米鼠标电量.exe --dpi 1600   把第 1 档 DPI 改成 1600（100~6000）");
             W("  小米鼠标电量.exe --dpi 1600 3 把第 3 档 DPI 改成 1600");
             W("  小米鼠标电量.exe --rate 1000  把回报率改成 1000Hz（125/250/500/1000/2000/4000/8000）");
+            W("  小米鼠标电量.exe --autostart 查看是否已设为开机自动启动");
+            W("  小米鼠标电量.exe --autostart on|off  开启 / 关闭开机自动启动");
             W("  小米鼠标电量.exe --debug      打印原始 HID 报告，便于适配其它型号时排查");
             W("  小米鼠标电量.exe --help       显示本帮助");
             W("");
@@ -719,8 +755,11 @@ namespace MiMouseBattery
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string AppName = "MiMouseBatteryTray";
-        const string AppVersion = "1.1.0";
+        const string AppVersion = "1.1.1";
         const string RepoUrl = "https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray";
+
+        internal static string RunKeyPath { get { return RunKey; } }
+        internal static string RunValueName { get { return AppName; } }
 
         const int LowBatteryThreshold = 20;
         const int LowBatteryReset = 25;
@@ -757,8 +796,15 @@ namespace MiMouseBattery
 
             autoItem = new ToolStripMenuItem("开机自动启动");
             autoItem.Checked = IsAutoStart();
-            autoItem.Click += delegate { SetAutoStart(autoItem.Checked); };
+            autoItem.Click += delegate { SetAutoStart(autoItem.Checked); autoItem.Checked = IsAutoStart(); };
             menu.Items.Add(autoItem);
+
+            // 每次打开菜单都按注册表里的真实状态重画勾选，避免状态过期
+            menu.Opening += delegate
+            {
+                autoItem.Checked = IsAutoStart();
+                if (autoItem.Checked && !AutoStartPointsHere()) RepairAutoStartPath();
+            };
 
             ToolStripMenuItem about = new ToolStripMenuItem("关于 · v" + AppVersion);
             about.Click += delegate
@@ -792,6 +838,9 @@ namespace MiMouseBattery
             menu.Items.Add(exit);
 
             tray.ContextMenuStrip = menu;
+
+            // 自启项指向旧路径（程序被移动过）时，启动后就顺手修回当前路径
+            if (IsAutoStart() && !AutoStartPointsHere()) RepairAutoStartPath();
             tray.Text = "正在读取电量…";
             tray.Icon = BuildIcon(-1, -1, false, false);
             tray.Visible = true;
@@ -1005,7 +1054,7 @@ namespace MiMouseBattery
             return p;
         }
 
-        static bool IsAutoStart()
+        internal static bool IsAutoStart()
         {
             try
             {
@@ -1015,14 +1064,57 @@ namespace MiMouseBattery
             catch { return false; }
         }
 
-        static void SetAutoStart(bool on)
+        internal static string CurrentCommand()
+        {
+            return "\"" + Application.ExecutablePath + "\"";
+        }
+
+        // 读注册表里的路径，判断是否还是「这个 exe」
+        internal static string AutoStartRaw()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey))
+                {
+                    if (k == null) return "";
+                    object v = k.GetValue(AppName);
+                    return v == null ? "" : v.ToString().Trim();
+                }
+            }
+            catch { return ""; }
+        }
+
+        internal static bool AutoStartPointsHere()
+        {
+            string s = AutoStartRaw();
+            if (s.Length == 0) return false;
+            return s.Trim('"').Equals(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 程序被移动过之后，把自启项重新指向当前 exe
+        internal static void RepairAutoStartPath()
         {
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
                 {
                     if (k == null) return;
-                    if (on) k.SetValue(AppName, "\"" + Application.ExecutablePath + "\"");
+                    if (k.GetValue(AppName) == null) return;
+                    k.SetValue(AppName, CurrentCommand());
+                }
+            }
+            catch { }
+        }
+
+        internal static void SetAutoStart(bool on)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (k == null)
+                        throw new Exception("打不开注册表启动项");
+                    if (on) k.SetValue(AppName, CurrentCommand());
                     else k.DeleteValue(AppName, false);
                 }
             }
