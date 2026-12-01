@@ -14,9 +14,9 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.1.1")]
+[assembly: System.Reflection.AssemblyVersion("1.1.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.2.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.2")]
 
 namespace MiMouseBattery
 {
@@ -502,7 +502,7 @@ namespace MiMouseBattery
         {
             Begin();
             W("=== 小米鼠标电量托盘 调试模式 ===");
-            W("程序版本 : 1.1.1");
+            W("程序版本 : 1.1.2");
             W("目标设备 : VID_2717 (Xiaomi) / 私有接口 Usage Page 0xFFEF / Report ID 5");
             if (!HidMi.IsOpen && !HidMi.Open())
             {
@@ -640,6 +640,12 @@ namespace MiMouseBattery
                 W("开机自动启动：" + (on ? "已开启（菜单里会打勾）" : "未开启（菜单里不打勾）"));
                 W("注册表项    ：HKCU\\" + TrayApp.RunKeyPath + "\\" + TrayApp.RunValueName);
                 W("当前值      ：" + (on ? TrayApp.AutoStartRaw() : "（无）"));
+                if (on)
+                    W("任务管理器  ：" + (TrayApp.IsApprovedEnabled()
+                        ? "会列为「已启用」（StartupApproved 标记正常）"
+                        : "可能不显示（缺启用标记），执行 --autostart on 可修复"));
+                else
+                    W("任务管理器  ：未开启，启动列表里不会出现");
                 if (on && !TrayApp.AutoStartPointsHere())
                     W("注意        ：该项指向的不是当前这个 exe，菜单打开时会自动改回当前路径");
                 return 0;
@@ -666,7 +672,7 @@ namespace MiMouseBattery
         public static int RunHelp()
         {
             Begin();
-            W("小米鼠标电量托盘 v1.1.1 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
+            W("小米鼠标电量托盘 v1.1.2 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
             W("");
             W("用法：");
             W("  小米鼠标电量.exe              正常启动，常驻托盘（默认）");
@@ -754,8 +760,9 @@ namespace MiMouseBattery
         static extern bool DestroyIcon(IntPtr h);
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         const string AppName = "MiMouseBatteryTray";
-        const string AppVersion = "1.1.1";
+        const string AppVersion = "1.1.2";
         const string RepoUrl = "https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray";
 
         internal static string RunKeyPath { get { return RunKey; } }
@@ -804,6 +811,7 @@ namespace MiMouseBattery
             {
                 autoItem.Checked = IsAutoStart();
                 if (autoItem.Checked && !AutoStartPointsHere()) RepairAutoStartPath();
+                if (autoItem.Checked && !IsApprovedEnabled()) MarkApproved(true);
             };
 
             ToolStripMenuItem about = new ToolStripMenuItem("关于 · v" + AppVersion);
@@ -841,6 +849,7 @@ namespace MiMouseBattery
 
             // 自启项指向旧路径（程序被移动过）时，启动后就顺手修回当前路径
             if (IsAutoStart() && !AutoStartPointsHere()) RepairAutoStartPath();
+            if (IsAutoStart() && !IsApprovedEnabled()) MarkApproved(true);
             tray.Text = "正在读取电量…";
             tray.Icon = BuildIcon(-1, -1, false, false);
             tray.Visible = true;
@@ -1102,8 +1111,44 @@ namespace MiMouseBattery
                     if (k.GetValue(AppName) == null) return;
                     k.SetValue(AppName, CurrentCommand());
                 }
+                MarkApproved(true);
             }
             catch { }
+        }
+
+        // 任务管理器 / 设置里的「启动」列表认的是 StartupApproved 里的二进制状态：
+        // 02 00 00 ... = 已启用，03 ... = 已被禁用；没有这个值时不保证在列表里显示
+        internal static void MarkApproved(bool on)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(ApprovedKey))
+                {
+                    if (k == null) return;
+                    if (on)
+                    {
+                        byte[] blob = new byte[12];
+                        blob[0] = 0x02;
+                        k.SetValue(AppName, blob, RegistryValueKind.Binary);
+                    }
+                    else k.DeleteValue(AppName, false);
+                }
+            }
+            catch { }
+        }
+
+        internal static bool IsApprovedEnabled()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(ApprovedKey))
+                {
+                    if (k == null) return false;
+                    byte[] b = k.GetValue(AppName) as byte[];
+                    return b != null && b.Length > 0 && b[0] == 0x02;
+                }
+            }
+            catch { return false; }
         }
 
         internal static void SetAutoStart(bool on)
@@ -1117,6 +1162,8 @@ namespace MiMouseBattery
                     if (on) k.SetValue(AppName, CurrentCommand());
                     else k.DeleteValue(AppName, false);
                 }
+                if (on) MarkApproved(true);
+                else MarkApproved(false);
             }
             catch (Exception ex)
             {
