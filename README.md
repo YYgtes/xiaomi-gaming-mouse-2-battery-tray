@@ -15,6 +15,7 @@
 后续功能更新、问题反馈都在 QQ 群里：**点击链接加入群聊【小米电竞鼠标2托盘】** —— https://qm.qq.com/q/kHobuEM5s6
 
 [![点击链接加入群聊【小米电竞鼠标2托盘】](https://img.shields.io/badge/QQ%E7%BE%A4-%E7%82%B9%E5%87%BB%E5%8A%A0%E5%85%A5-12B7F5?logo=tencentqq&logoColor=white)](https://qm.qq.com/q/kHobuEM5s6)
+
 ## 适配型号
 
 | 项目 | 参数 |
