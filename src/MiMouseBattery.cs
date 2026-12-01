@@ -14,13 +14,72 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.1.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.2.1")]
+[assembly: System.Reflection.AssemblyVersion("1.2.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.2.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.2.2")]
 
 namespace MiMouseBattery
 {
     // 全程序共用的版本号：直接从程序集读，改 AssemblyVersion 就同步生效
+    // 轻量配置：%APPDATA%\MiMouseBatteryTray\settings.ini
+    static class Config
+    {
+        static readonly string Dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MiMouseBatteryTray");
+        public static readonly string FilePath = Path.Combine(Dir, "settings.ini");
+        static readonly System.Collections.Generic.Dictionary<string, string> map = Load();
+
+        static System.Collections.Generic.Dictionary<string, string> Load()
+        {
+            System.Collections.Generic.Dictionary<string, string> d =
+                new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (!File.Exists(FilePath)) return d;
+                foreach (string line in File.ReadAllLines(FilePath, Encoding.UTF8))
+                {
+                    string s = line.Trim();
+                    if (s.Length == 0 || s.StartsWith("#") || s.StartsWith(";")) continue;
+                    int eq = s.IndexOf('=');
+                    if (eq <= 0) continue;
+                    d[s.Substring(0, eq).Trim()] = s.Substring(eq + 1).Trim();
+                }
+            }
+            catch { }
+            return d;
+        }
+
+        public static int GetInt(string key, int def)
+        {
+            string v = null;
+            int n = 0;
+            if (map.ContainsKey(key)) v = map[key];
+            if (v != null && int.TryParse(v, out n)) return n;
+            return def;
+        }
+
+        public static void SetInt(string key, int value)
+        {
+            map[key] = value.ToString();
+            Save();
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                if (!Directory.Exists(Dir)) Directory.CreateDirectory(Dir);
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("# 小米鼠标电量托盘 配置文件（自动生成，删掉就恢复默认）");
+                sb.AppendLine("# PollSeconds 刷新间隔秒数 / LowNotify 低电量提醒 1开0关 / WinX WinY 设置窗口位置");
+                System.Collections.Generic.Dictionary<string, string>.Enumerator e = map.GetEnumerator();
+                while (e.MoveNext())
+                    sb.AppendLine(e.Current.Key + "=" + e.Current.Value);
+                File.WriteAllText(FilePath, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+    }
     static class Ver
     {
         public static readonly string Text = Detect();
@@ -49,6 +108,7 @@ namespace MiMouseBattery
                 if (a == "--status" || a == "-s") Environment.Exit(Cli.RunStatus());
                 if (a == "--dpi") Environment.Exit(Cli.RunSetDpi(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null));
                 if (a == "--rate") Environment.Exit(Cli.RunSetRate(args.Length > 1 ? args[1] : null));
+                if (a == "--config") Environment.Exit(Cli.RunConfig());
                 if (a == "--autostart") Environment.Exit(Cli.RunAutoStart(args.Length > 1 ? args[1] : null));
                 if (a == "--help" || a == "-h" || a == "/?") Environment.Exit(Cli.RunHelp());
             }
@@ -690,6 +750,17 @@ namespace MiMouseBattery
             return 2;
         }
 
+        public static int RunConfig()
+        {
+            W("配置文件 : " + Config.FilePath + (File.Exists(Config.FilePath) ? "（存在）" : "（还没生成，运行一次托盘程序即可）"));
+            W("刷新间隔 : " + Config.GetInt("PollSeconds", 10) + " 秒");
+            W("低电量提醒: " + (Config.GetInt("LowNotify", 1) != 0 ? "开" : "关"));
+            int wx = Config.GetInt("WinX", -1);
+            int wy = Config.GetInt("WinY", -1);
+            W("设置窗口 : " + (wx >= 0 && wy >= 0 ? ("记住位置 " + wx + "," + wy) : "还没记录，下次打开会居中"));
+            return 0;
+        }
+
         public static int RunHelp()
         {
             Begin();
@@ -704,6 +775,7 @@ namespace MiMouseBattery
             W("  小米鼠标电量.exe --rate 1000  把回报率改成 1000Hz（125/250/500/1000/2000/4000/8000）");
             W("  小米鼠标电量.exe --autostart 查看是否已设为开机自动启动");
             W("  小米鼠标电量.exe --autostart on|off  开启 / 关闭开机自动启动");
+            W("  小米鼠标电量.exe --config    查看配置文件位置和当前设置");
             W("  小米鼠标电量.exe --debug      打印原始 HID 报告，便于适配其它型号时排查");
             W("  小米鼠标电量.exe --help       显示本帮助");
             W("");
@@ -807,6 +879,9 @@ namespace MiMouseBattery
         DeviceWatcher watcher;
         Icon currentIcon;
 
+        int pollSeconds = 10;          // 正常刷新间隔，可在右键菜单改，自动存进 settings.ini
+        bool lowNotify = true;         // 低电量气泡提醒开关，同样持久化
+
         int level = -1;
         int status = -1;
         int temp = -1;
@@ -829,6 +904,48 @@ namespace MiMouseBattery
             ToolStripMenuItem tuning = new ToolStripMenuItem("灵敏度 (DPI) 与回报率…");
             tuning.Click += delegate { OpenTuning(); };
             menu.Items.Add(tuning);
+
+            // 刷新间隔与低电量提醒：选择会写进 settings.ini，下次启动自动恢复
+            pollSeconds = ClampPoll(Config.GetInt("PollSeconds", 10));
+            lowNotify = Config.GetInt("LowNotify", 1) != 0;
+            if (!File.Exists(Config.FilePath))
+            {
+                Config.SetInt("PollSeconds", pollSeconds);
+                Config.SetInt("LowNotify", lowNotify ? 1 : 0);
+            }
+
+            ToolStripMenuItem intervalMenu = new ToolStripMenuItem("刷新间隔");
+            int[] pollOptions = new int[] { 10, 30, 60 };
+            ToolStripMenuItem[] pollItems = new ToolStripMenuItem[pollOptions.Length];
+            for (int i = 0; i < pollOptions.Length; i++)
+            {
+                int sec = pollOptions[i];
+                ToolStripMenuItem it = new ToolStripMenuItem(sec + " 秒");
+                it.Checked = (pollSeconds == sec);
+                it.Click += delegate
+                {
+                    pollSeconds = sec;
+                    Config.SetInt("PollSeconds", sec);
+                    for (int k = 0; k < pollItems.Length; k++)
+                        pollItems[k].Checked = (pollOptions[k] == sec);
+                    timer.Interval = Connected ? pollSeconds * 1000 : 2500;
+                    RefreshNow(false);
+                };
+                pollItems[i] = it;
+                intervalMenu.DropDownItems.Add(it);
+            }
+            menu.Items.Add(intervalMenu);
+
+            ToolStripMenuItem notifyItem = new ToolStripMenuItem("低电量提醒（低于 20% 弹气泡）");
+            notifyItem.CheckOnClick = true;
+            notifyItem.Checked = lowNotify;
+            notifyItem.Click += delegate
+            {
+                lowNotify = notifyItem.Checked;
+                Config.SetInt("LowNotify", lowNotify ? 1 : 0);
+                if (lowNotify) lowWarned = false;
+            };
+            menu.Items.Add(notifyItem);
 
             autoItem = new ToolStripMenuItem("开机自动启动");
             autoItem.CheckOnClick = true;                 // 点击要能自己翻转勾，否则永远取消不掉
@@ -894,7 +1011,7 @@ namespace MiMouseBattery
                 if (e.Button == MouseButtons.Left) ShowBalloon();
             };
 
-            timer.Interval = 10000;
+            timer.Interval = pollSeconds * 1000;
             timer.Tick += delegate { if (!Connected) StartProbe(); else RefreshNow(false); };
             timer.Start();
 
@@ -991,11 +1108,23 @@ namespace MiMouseBattery
             }
             // 读不到时轮询缩到 2.5 秒，鼠标一开机就能马上读到；正常时 10 秒一读，
             // 这样关机/开机之间最多也就 10 秒的空档，不必干等半分钟。
-            int want = ok ? 10000 : 2500;
+            int want = ok ? pollSeconds * 1000 : 2500;
             if (timer.Interval != want) timer.Interval = want;
             CheckLowBattery();
             UpdateUi();
             if (manual && tray.Visible) ShowBalloon();
+        }
+
+        static int ClampPoll(int sec)
+        {
+            if (sec < 5 || sec > 120) return 10;
+            return sec;
+        }
+
+        static bool IsOnScreen(int x, int y)
+        {
+            Rectangle vs = SystemInformation.VirtualScreen;
+            return x >= vs.Left - 40 && x <= vs.Right - 120 && y >= vs.Top - 10 && y <= vs.Bottom - 80;
         }
 
         void OpenTuning()
@@ -1009,6 +1138,7 @@ namespace MiMouseBattery
 
         void CheckLowBattery()
         {
+            if (!lowNotify) return;
             if (state != BatteryState.Ok) return;
             if (status == 2) { lowWarned = false; return; }   // 充电中，重置
             if (level >= LowBatteryReset) { lowWarned = false; return; }

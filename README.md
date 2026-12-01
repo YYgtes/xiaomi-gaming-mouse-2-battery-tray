@@ -17,6 +17,16 @@
 > 直接点上面的绿色按钮进 Releases 页，下载 `MiMouseBattery-v1.2.1.exe` 双击即用（单文件、免安装、不联网）。
 > 想看全部历史版本 → [Releases](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases)
 
+## English
+
+**Mi Gaming Mouse 2 Battery Tray** — a tiny Windows tray utility that shows the battery percentage of the **Xiaomi Mi Gaming Mouse 2** (receiver `VID_2717` / `PID_5111`) directly on the taskbar.
+
+- The tray icon is **just the number** (e.g. `83`); it turns **red below 20%**
+- Reads the mouse through its **HID vendor interface** (`Usage Page 0xFFEF`, feature report `Report ID 5`) — no Xiaomi driver, no web page, no network access
+- Also reads/writes **DPI levels** and **polling rate** (125–8000 Hz depending on mode)
+- Works over **2.4G receiver and USB cable**; Bluetooth-only connection cannot be read
+- Single portable `~38 KB` exe, no install, no admin rights, auto-start optional
+- UI is Chinese; feedback via QQ group (link below)
 ## 交流反馈
 
 后续功能更新、问题反馈都在 QQ 群里：**点击链接加入群聊【小米电竞鼠标2托盘】** —— https://qm.qq.com/q/kHobuEM5s6
@@ -42,11 +52,12 @@
 
 - 托盘图标**只显示剩余电量数字**，透明底、不用底色区分；**低于 20% 时数字变红**，其它情况按任务栏明暗自动用白字或黑灰字
 - 悬停、左键单击查看详情：电量、是否充电、电池温度
-- 正常时每 10 秒自动刷新（读不到时缩到 2.5 秒一次），右键菜单可手动刷新
+- 正常时每 10 秒自动刷新（读不到时缩到 2.5 秒一次），右键菜单可手动刷新，刷新间隔可选 10 / 30 / 60 秒并记住
 - **插拔接收器、开关鼠标时立即刷新**（监听 HID 设备热插拔，不用干等下一轮轮询）
 - **USB 有线 ↔ 2.4G 切换后自动补探**：按 0.8 / 1.5 / 2.5 / 4 / 6 / 9 / 12 秒的间隔连续重试，读到就停；断线期间轮询自动缩到 2.5 秒
 - **刚连上不再闪假 100%**：读数可疑时连续复读，两次一致才显示
-- **电量低于 20% 弹一次气泡提醒**，充满或回到 25% 以上自动重置，不会反复骚扰
+- **电量低于 20% 弹一次气泡提醒**（可在菜单里关掉），充满或回到 25% 以上自动重置，不会反复骚扰
+- **设置会记住**：刷新间隔、低电量提醒开关、设置窗口位置都存进 `settings.ini`，换机器拷走文件即可
 - **状态提示分得清**：没插接收器 / 鼠标关机休眠，两种提示不一样
 - **改 DPI**：设置窗口里 5 个档位逐个填/选 100–6000 DPI，改完按鼠标上的 DPI 键切到该档即生效
 - **改回报率**：125 / 250 / 500 / 1000 / 2000 / 4000 / 8000 Hz 直接切，写之前会按当前模式校验（默认模式最高 1000Hz）
@@ -90,6 +101,9 @@ $v = .\小米鼠标电量.exe --once | Out-String
 .\小米鼠标电量.exe --autostart
 .\小米鼠标电量.exe --autostart on
 .\小米鼠标电量.exe --autostart off
+
+# 查看配置文件位置与当前设置（刷新间隔 / 低电量提醒 / 窗口位置）
+.\小米鼠标电量.exe --config
 
 # 打印原始 HID 报告，适配其它型号 / 排查问题时用
 .\小米鼠标电量.exe --debug
@@ -159,6 +173,31 @@ build.cmd
   /out:小米鼠标电量.exe /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll src\MiMouseBattery.cs
 ```
 
+## 常见问题
+
+**Q：任务栏看不到图标？**
+Windows 11 默认把新程序的托盘图标收进「隐藏的图标」。点任务栏右下角 `∧`，把本程序拖到任务栏上；或「设置 → 个性化 → 任务栏 → 其他系统托盘图标」里打开它。
+
+**Q：任务管理器「启动」里找不到它？**
+启动项注册名是 `MiMouseBatteryTray`（不是中文名），在「启动应用」里按这个名字找。另外 Windows 认的是 `StartupApproved\Run` 里的启用/禁用标记，本程序会尊重你在任务管理器里设的「已禁用」，不会强行改回来。
+
+**Q：为什么关掉鼠标再打开，数字要等几秒才更新？**
+接收器一直插着，鼠标断电不会触发设备插拔事件，只能靠轮询。正常时每 10 秒一读、读不到时 2.5 秒一读，抓不到时会自动补探，所以通常 2–3 秒就恢复。
+
+**Q：刚连上时为什么曾经显示 100%？**
+接收器重连后的头一两包是占位值（常见就是 100）。现在读数可疑（刚重连 / 涨幅超过 15% / 由低直接跳到 100%）时会连续复读，两次一致才显示。
+
+**Q：蓝牙模式为什么读不到电量？**
+本工具的协议走的是 2.4G 接收器 / USB 有线的 HID 私有接口；蓝牙直连时没有这个接口。蓝牙下可以在「设置 → 蓝牙和其他设备」里看系统给出的电量。
+
+**Q：和网页版驱动能一起用吗？**
+不建议。两边会抢占同一个 HID 接口，可能出现读数失败或设置写不进去。用完网页驱动记得刷新一次本工具。
+
+**Q：会改坏我的 DPI / 回报率设置吗？**
+不会。写入统一走「先读 → 改 → 写 → 回读校验」，校验不符直接报错；不改参数时只读不写。
+
+**Q：设置存在哪？怎么恢复默认？**
+`%APPDATA%\MiMouseBatteryTray\settings.ini`（刷新间隔、低电量提醒开关、设置窗口位置）。删掉这个文件重启程序就是默认值，命令行 `--config` 可以查看当前位置和当前值。
 ## 已知限制
 
 - 仅支持 2.4G 接收器 / 有线模式；蓝牙模式下读不到（见上）。
@@ -173,6 +212,13 @@ build.cmd
 [MIT](LICENSE)
 
 ## 更新记录
+
+### v1.2.2（2026-12-01）
+
+- 新增**设置持久化**：`%APPDATA%\MiMouseBatteryTray\settings.ini` 记住刷新间隔（10/30/60 秒）、低电量提醒开关、设置窗口位置，删掉文件即恢复默认
+- 右键菜单新增「刷新间隔」「低电量提醒」两项，改完自动保存
+- 新增命令行 `--config`：打印配置文件路径与当前设置
+- README 增加 **English 摘要** 与 **常见问题（FAQ）** 两个区块
 
 ### v1.2.1（2026-12-01）
 
