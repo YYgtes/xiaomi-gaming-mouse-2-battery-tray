@@ -3,26 +3,36 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.1.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.0.1")]
+[assembly: System.Reflection.AssemblyVersion("1.0.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.2.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.0.2")]
 
 namespace MiMouseBattery
 {
     static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            if (args != null && args.Length > 0)
+            {
+                string a = args[0].Trim().ToLowerInvariant();
+                if (a == "--once" || a == "-1") Environment.Exit(Cli.RunOnce());
+                if (a == "--debug" || a == "-d") Environment.Exit(Cli.RunDebug());
+                if (a == "--help" || a == "-h" || a == "/?") Environment.Exit(Cli.RunHelp());
+            }
+
             bool createdNew;
             using (Mutex mutex = new Mutex(true, "MiMouseBatteryTray_SingleInstance", out createdNew))
             {
@@ -32,6 +42,13 @@ namespace MiMouseBattery
                 Application.Run(new TrayApp());
             }
         }
+    }
+
+    enum BatteryState
+    {
+        Ok,          // 读到了
+        NoResponse,  // 接收器在，但设备没回有效数据（鼠标休眠 / 关机）
+        NoDevice     // 根本没找到小米接收器接口
     }
 
     /* ---------------- HID 通信（小米 0xFFEF 私有协议） ---------------- */
@@ -100,6 +117,8 @@ namespace MiMouseBattery
         static byte preferredDev = 1;
         public static string DeviceName = "小米电竞鼠标 2";
 
+        public static bool IsOpen { get { return handle != IntPtr.Zero; } }
+
         public static void Close()
         {
             if (handle != IntPtr.Zero)
@@ -109,7 +128,7 @@ namespace MiMouseBattery
             }
         }
 
-        static bool Open()
+        public static bool Open()
         {
             Close();
             Guid hidGuid;
@@ -151,8 +170,9 @@ namespace MiMouseBattery
             return false;
         }
 
-        static byte[] Query(byte dev, byte cmd)
+        public static byte[] Raw(byte dev, byte cmd)
         {
+            if (handle == IntPtr.Zero && !Open()) return null;
             byte[] send = new byte[PacketSize];
             send[0] = ReportId;
             send[1] = dev;
@@ -170,20 +190,30 @@ namespace MiMouseBattery
             return s == 0 || s == 1 || s == 60;
         }
 
-        /// <summary>读取电量。返回 false 表示没读到（未连接 / 鼠标休眠 / 非小米接收器）。</summary>
-        public static bool TryReadBattery(out int level, out int status, out int temp)
+        public static bool TryReadBattery(out int level, out int status, out int temp, out BatteryState state)
         {
             level = -1;
             status = -1;
             temp = -1;
+
+            if (handle == IntPtr.Zero && !Open())
+            {
+                state = BatteryState.NoDevice;
+                return false;
+            }
+
             for (int attempt = 0; attempt < 3; attempt++)
             {
-                if (handle == IntPtr.Zero && !Open()) return false;
+                if (handle == IntPtr.Zero && !Open())
+                {
+                    state = BatteryState.NoDevice;
+                    return false;
+                }
 
                 byte[] order = (preferredDev == 1) ? new byte[] { 1, 0 } : new byte[] { 0, 1 };
                 foreach (byte dev in order)
                 {
-                    byte[] r = Query(dev, 0x16);
+                    byte[] r = Raw(dev, 0x16);
                     if (r == null) continue;
                     if (r[2] != 0x16 || !StatusOk(r[1])) continue;
                     if (r[3] < 3) continue;
@@ -191,12 +221,187 @@ namespace MiMouseBattery
                     status = r[4];
                     level = r[5];
                     temp = r[6];
-                    if (level >= 0 && level <= 100) return true;
+                    if (level >= 0 && level <= 100)
+                    {
+                        state = BatteryState.Ok;
+                        return true;
+                    }
                 }
                 Close();
                 Thread.Sleep(150);
             }
+
+            state = BatteryState.NoResponse;
             return false;
+        }
+    }
+
+    /* ---------------- 命令行模式 ---------------- */
+    static class Cli
+    {
+        [DllImport("kernel32.dll")]
+        static extern bool AttachConsole(uint dwProcessId);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetStdHandle(int nStdHandle);
+        [DllImport("kernel32.dll")]
+        static extern int GetFileType(IntPtr hFile);
+
+        static TextWriter writer;
+
+        static void Begin()
+        {
+            if (writer != null) return;
+            try
+            {
+                IntPtr h = GetStdHandle(-11);          // STD_OUTPUT_HANDLE
+                int type = GetFileType(h);             // 1=磁盘文件 2=控制台 3=管道 0=无效
+                if (type == 1 || type == 3)
+                {
+                    // 被重定向到管道/文件：按 UTF-8 写原始字节，避免乱码
+                    FileStream fs = new FileStream(new SafeFileHandle(h, false), FileAccess.Write, 8192, false);
+                    StreamWriter sw = new StreamWriter(fs, new UTF8Encoding(false));
+                    sw.AutoFlush = true;
+                    writer = sw;
+                }
+                else
+                {
+                    // 交互式控制台：跟随系统代码页输出
+                    AttachConsole(0xFFFFFFFF);
+                    writer = Console.Out;
+                }
+            }
+            catch { writer = Console.Out; }
+        }
+
+        static void W(string s)
+        {
+            try { Begin(); writer.WriteLine(s); } catch { }
+        }
+
+        static void E(string s)
+        {
+            try { Begin(); writer.WriteLine(s); } catch { }
+        }
+
+        public static int RunOnce()
+        {
+            Begin();
+            int l, s, t;
+            BatteryState st;
+            bool ok = HidMi.TryReadBattery(out l, out s, out t, out st);
+            if (ok)
+            {
+                W(l.ToString());
+                return 0;
+            }
+            W("-1");
+            E(st == BatteryState.NoDevice ? "未检测到小米接收器" : "设备无响应（鼠标可能已关机或休眠）");
+            return 1;
+        }
+
+        public static int RunDebug()
+        {
+            Begin();
+            W("=== 小米鼠标电量托盘 调试模式 ===");
+            W("程序版本 : 1.0.2");
+            W("目标设备 : VID_2717 (Xiaomi) / 私有接口 Usage Page 0xFFEF / Report ID 5");
+            if (!HidMi.IsOpen && !HidMi.Open())
+            {
+                E("未找到小米 HID 接口：请确认接收器已插好（VID_2717, 0xFFEF, 64 字节 Feature Report）");
+                return 1;
+            }
+            W("接收器名 : " + HidMi.DeviceName);
+            W("");
+            W("原始 Feature 报告（每行 64 字节，首字节为 Report ID）：");
+            foreach (byte dev in new byte[] { 0, 1 })
+            {
+                foreach (byte cmd in new byte[] { 0x10, 0x16 })
+                {
+                    byte[] r = HidMi.Raw(dev, cmd);
+                    string hex = r == null ? "(读取失败)" : BitConverter.ToString(r);
+                    W(string.Format("  dev={0} cmd=0x{1:X2} -> {2}", dev, cmd, hex));
+                }
+            }
+            W("");
+            int l, s, t;
+            BatteryState st;
+            bool ok = HidMi.TryReadBattery(out l, out s, out t, out st);
+            W("解析结果 : " + (ok ? string.Format("电量 {0}% / 状态 {1} / 温度 {2}℃", l, s, t) : "无有效数据 (" + st + ")"));
+            return ok ? 0 : 1;
+        }
+
+        public static int RunHelp()
+        {
+            Begin();
+            W("小米鼠标电量托盘 v1.0.2 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量显示");
+            W("");
+            W("用法：");
+            W("  小米鼠标电量.exe            正常启动，常驻托盘（默认）");
+            W("  小米鼠标电量.exe --once     只读一次电量，输出百分比后退出（读不到输出 -1）");
+            W("  小米鼠标电量.exe --debug    打印原始 HID 报告，便于适配其它型号时排查");
+            W("  小米鼠标电量.exe --help     显示本帮助");
+            W("");
+            W("--once 便于被脚本或其它工具（Rainmeter、TrafficMonitor）调用。");
+            return 0;
+        }
+    }
+
+    /* ---------------- 设备热插拔监听 ---------------- */
+    class DeviceWatcher : NativeWindow
+    {
+        const int WM_DEVICECHANGE = 0x0219;
+        const int DBT_DEVTYP_DEVICEINTERFACE = 5;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DEV_BROADCAST_DEVICEINTERFACE
+        {
+            public int dbcc_size;
+            public int dbcc_devicetype;
+            public int dbcc_reserved;
+            public Guid dbcc_classguid;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 255)]
+            public string dbcc_name;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr RegisterDeviceNotification(IntPtr hRecipient, IntPtr notificationFilter, int flags);
+        [DllImport("hid.dll")]
+        static extern void HidD_GetHidGuid(out Guid g);
+
+        IntPtr notify = IntPtr.Zero;
+        public event EventHandler Changed;
+
+        public DeviceWatcher()
+        {
+            CreateParams cp = new CreateParams();
+            cp.Caption = "MiMouseBatteryDeviceWatcher";
+            cp.Parent = (IntPtr)(-3); // HWND_MESSAGE：只收消息的隐藏窗口
+            CreateHandle(cp);
+
+            Guid hidGuid;
+            HidD_GetHidGuid(out hidGuid);
+            DEV_BROADCAST_DEVICEINTERFACE filter = new DEV_BROADCAST_DEVICEINTERFACE();
+            filter.dbcc_size = Marshal.SizeOf(filter);
+            filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+            filter.dbcc_classguid = hidGuid;
+            IntPtr buf = Marshal.AllocHGlobal(filter.dbcc_size);
+            Marshal.StructureToPtr(filter, buf, false);
+            notify = RegisterDeviceNotification(Handle, buf, 0);
+            Marshal.FreeHGlobal(buf);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_DEVICECHANGE && Changed != null)
+            {
+                try { Changed(this, EventArgs.Empty); } catch { }
+            }
+            base.WndProc(ref m);
+        }
+
+        public void Dispose()
+        {
+            try { if (Handle != IntPtr.Zero) DestroyHandle(); } catch { }
         }
     }
 
@@ -210,19 +415,25 @@ namespace MiMouseBattery
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string AppName = "MiMouseBatteryTray";
-        const string AppVersion = "1.0.1";
+        const string AppVersion = "1.0.2";
         const string RepoUrl = "https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray";
+
+        const int LowBatteryThreshold = 20;
+        const int LowBatteryReset = 25;
 
         readonly NotifyIcon tray = new NotifyIcon();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer debounce = new System.Windows.Forms.Timer();
         readonly ToolStripMenuItem autoItem;
+        DeviceWatcher watcher;
         Icon currentIcon;
 
         int level = -1;
         int status = -1;
         int temp = -1;
-        bool connected = false;
+        BatteryState state = BatteryState.NoDevice;
         DateTime lastGood = DateTime.MinValue;
+        bool lowWarned = false;
 
         public TrayApp()
         {
@@ -249,6 +460,7 @@ namespace MiMouseBattery
                     "适配型号：小米电竞鼠标 2（Mi Gaming Mouse 2）\n" +
                     "接收器：Mi Gaming Mouse 2 Receiver\n" +
                     "USB ID：VID_2717 / PID_5111\n\n" +
+                    "命令行：--once 读一次电量、--debug 查看原始报告\n\n" +
                     RepoUrl,
                     "关于",
                     MessageBoxButtons.OK,
@@ -261,8 +473,10 @@ namespace MiMouseBattery
             exit.Click += delegate
             {
                 timer.Stop();
+                debounce.Stop();
                 tray.Visible = false;
                 tray.Dispose();
+                if (watcher != null) watcher.Dispose();
                 HidMi.Close();
                 ExitThread();
             };
@@ -281,53 +495,91 @@ namespace MiMouseBattery
             timer.Tick += delegate { RefreshNow(false); };
             timer.Start();
 
+            debounce.Interval = 600;
+            debounce.Tick += delegate { debounce.Stop(); HidMi.Close(); RefreshNow(false); };
+
+            try
+            {
+                watcher = new DeviceWatcher();
+                watcher.Changed += delegate { OnDeviceChanged(); };
+            }
+            catch { watcher = null; }
+
             RefreshNow(false);
+        }
+
+        void OnDeviceChanged()
+        {
+            // 插拔会连续触发多次，做一次防抖
+            debounce.Stop();
+            debounce.Start();
         }
 
         void RefreshNow(bool manual)
         {
             int l, s, t;
-            bool ok = HidMi.TryReadBattery(out l, out s, out t);
+            BatteryState st;
+            bool ok = HidMi.TryReadBattery(out l, out s, out t, out st);
+            state = st;
             if (ok)
             {
-                level = l; status = s; temp = t;
-                connected = true;
+                level = l;
+                status = s;
+                temp = t;
                 lastGood = DateTime.Now;
             }
-            else
-            {
-                connected = false;
-            }
+            CheckLowBattery();
             UpdateUi();
             if (manual && tray.Visible) ShowBalloon();
         }
 
+        void CheckLowBattery()
+        {
+            if (state != BatteryState.Ok) return;
+            if (status == 2) { lowWarned = false; return; }   // 充电中，重置
+            if (level >= LowBatteryReset) { lowWarned = false; return; }
+            if (level < LowBatteryThreshold && !lowWarned)
+            {
+                lowWarned = true;
+                tray.ShowBalloonTip(6000,
+                    "小米电竞鼠标 2",
+                    "电量只剩 " + level + "% 了，记得充电。",
+                    ToolTipIcon.Warning);
+            }
+        }
+
+        bool Connected { get { return state == BatteryState.Ok; } }
+
         bool Stale
         {
-            get { return !connected && level >= 0 && (DateTime.Now - lastGood).TotalMinutes < 30; }
+            get { return state == BatteryState.NoResponse && level >= 0 && (DateTime.Now - lastGood).TotalMinutes < 30; }
         }
 
         void UpdateUi()
         {
             string text;
-            if (connected)
+            if (Connected)
             {
                 text = "小米电竞鼠标2 · 电量 " + level + "%";
                 if (status == 2) text += " · 充电中";
-                else if (level < 20) text += " · 电量偏低";
+                else if (level < LowBatteryThreshold) text += " · 电量偏低";
                 if (temp >= 0) text += " · " + temp + "℃";
+            }
+            else if (state == BatteryState.NoDevice)
+            {
+                text = "小米电竞鼠标2 未连接（没检测到接收器，检查 USB）";
             }
             else if (Stale)
             {
-                text = "小米电竞鼠标2 · 上次读数 " + level + "%（鼠标可能已休眠）";
+                text = "小米电竞鼠标2 · 上次读数 " + level + "%（鼠标可能已关机/休眠）";
             }
             else
             {
-                text = "小米电竞鼠标2 未连接（检查接收器与鼠标开关）";
+                text = "小米电竞鼠标2 无响应（鼠标可能已关机/休眠）";
             }
             tray.Text = text.Length > 63 ? text.Substring(0, 63) : text;
 
-            Icon icon = BuildIcon(connected || Stale ? level : -1, status, connected, Stale);
+            Icon icon = BuildIcon(Connected || Stale ? level : -1, status, Connected, Stale);
             tray.Icon = icon;
             if (currentIcon != null) currentIcon.Dispose();
             currentIcon = icon;
@@ -337,17 +589,21 @@ namespace MiMouseBattery
         {
             if (!tray.Visible) return;
             string body;
-            if (connected)
+            if (Connected)
             {
                 body = "电量 " + level + "%" + (status == 2 ? "，正在充电" : "") + (temp >= 0 ? "，电池温度 " + temp + "℃" : "");
             }
+            else if (state == BatteryState.NoDevice)
+            {
+                body = "没找到小米接收器。请确认 2.4G 接收器已插好。";
+            }
             else if (Stale)
             {
-                body = "暂时读不到数据，显示的是 " + (int)(DateTime.Now - lastGood).TotalMinutes + " 分钟前的读数。";
+                body = "鼠标暂时没响应，显示的是 " + (int)(DateTime.Now - lastGood).TotalMinutes + " 分钟前的读数。开机/唤醒鼠标后再试。";
             }
             else
             {
-                body = "没找到接收器或鼠标未开机。请确认 2.4G 接收器已插好、鼠标电源开关已打开。";
+                body = "鼠标没有响应。请确认鼠标电源开关已打开（2.4G 模式下关机会读不到）。";
             }
             tray.ShowBalloonTip(4000, "小米电竞鼠标 2", body, ToolTipIcon.None);
         }
@@ -368,7 +624,7 @@ namespace MiMouseBattery
                     if (!ok) bg = Color.FromArgb(122, 122, 122);
                     else if (st == 2) bg = Color.FromArgb(30, 144, 255);
                     else if (lvl < 0) bg = Color.FromArgb(122, 122, 122);
-                    else if (lvl < 20) bg = Color.FromArgb(225, 60, 55);
+                    else if (lvl < LowBatteryThreshold) bg = Color.FromArgb(225, 60, 55);
                     else if (lvl < 50) bg = Color.FromArgb(240, 150, 20);
                     else bg = Color.FromArgb(60, 165, 80);
                     if (ok && stale) bg = Color.FromArgb(150, bg);
