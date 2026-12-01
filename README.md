@@ -10,6 +10,13 @@
 
 ![托盘图标预览](assets/tray-icon-preview.png)
 
+## ⬇️ 下载最新版
+
+[![下载最新版](https://img.shields.io/github/v/release/YYgtes/xiaomi-gaming-mouse-2-battery-tray?label=%E4%B8%8B%E8%BD%BD%E6%9C%80%E6%96%B0%E7%89%88&style=for-the-badge&logo=windows&logoColor=white&color=2ea44f)](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases/latest)
+
+> 直接点上面的绿色按钮进 Releases 页，下载 `MiMouseBattery-v1.2.1.exe` 双击即用（单文件、免安装、不联网）。
+> 想看全部历史版本 → [Releases](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases)
+
 ## 交流反馈
 
 后续功能更新、问题反馈都在 QQ 群里：**点击链接加入群聊【小米电竞鼠标2托盘】** —— https://qm.qq.com/q/kHobuEM5s6
