@@ -14,12 +14,28 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.1.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.2.1")]
 
 namespace MiMouseBattery
 {
+    // 全程序共用的版本号：直接从程序集读，改 AssemblyVersion 就同步生效
+    static class Ver
+    {
+        public static readonly string Text = Detect();
+
+        static string Detect()
+        {
+            try
+            {
+                Version v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+                if (v.Build <= 0) return v.Major + "." + v.Minor;
+                return v.Major + "." + v.Minor + "." + v.Build;
+            }
+            catch { return "1.2.1"; }
+        }
+    }
     static class Program
     {
         [STAThread]
@@ -502,7 +518,7 @@ namespace MiMouseBattery
         {
             Begin();
             W("=== 小米鼠标电量托盘 调试模式 ===");
-            W("程序版本 : 1.3.0");
+            W("程序版本 : " + Ver.Text);
             W("目标设备 : VID_2717 (Xiaomi) / 私有接口 Usage Page 0xFFEF / Report ID 5");
             if (!HidMi.IsOpen && !HidMi.Open())
             {
@@ -677,7 +693,7 @@ namespace MiMouseBattery
         public static int RunHelp()
         {
             Begin();
-            W("小米鼠标电量托盘 v1.2.0 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
+            W("小米鼠标电量托盘 v" + Ver.Text + " —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
             W("");
             W("用法：");
             W("  小米鼠标电量.exe              正常启动，常驻托盘（默认）");
@@ -773,7 +789,7 @@ namespace MiMouseBattery
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         const string AppName = "MiMouseBatteryTray";
-        const string AppVersion = "1.2.0";
+
         const string IconFont = "Segoe UI Black";
         const string RepoUrl = "https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray";
 
@@ -833,11 +849,11 @@ namespace MiMouseBattery
                 autoItem.Checked = AutoStartActive();
             };
 
-            ToolStripMenuItem about = new ToolStripMenuItem("关于 · v" + AppVersion);
+            ToolStripMenuItem about = new ToolStripMenuItem("关于 · v" + Ver.Text);
             about.Click += delegate
             {
                 MessageBox.Show(
-                    "小米鼠标电量托盘  v" + AppVersion + "\n\n" +
+                    "小米鼠标电量托盘  v" + Ver.Text + "\n\n" +
                     "适配型号：小米电竞鼠标 2（Mi Gaming Mouse 2）\n" +
                     "接收器：Mi Gaming Mouse 2 Receiver\n" +
                     "USB ID：VID_2717 / PID_5111\n\n" +
