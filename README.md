@@ -1,5 +1,9 @@
 # 小米电竞鼠标 2 · 任务栏电量显示（Mi Gaming Mouse 2 Battery Tray）
 
+[![Release](https://img.shields.io/github/v/release/YYgtes/xiaomi-gaming-mouse-2-battery-tray?color=orange)](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases/latest)
+![platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-blue)
+![license](https://img.shields.io/github/license/YYgtes/xiaomi-gaming-mouse-2-battery-tray)
+
 在 Windows 任务栏托盘区实时显示 **小米电竞鼠标 2（Mi Gaming Mouse 2）** 的剩余电量。
 
 托盘图标是一个彩色小方块，里面的数字就是电量百分比；鼠标悬停或左键单击可查看电量、充电状态和电池温度。
@@ -27,6 +31,12 @@
 - 可选「开机自动启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，删掉该值即取消）
 - 单实例运行，不占任务栏位置、不弹窗、不联网、不上传任何数据
 - **只读取电量**，不会改动 DPI、回报率、灯效等任何鼠标设置
+
+## 下载
+
+到 [**Releases**](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases/latest) 下载 `小米鼠标电量.exe`（单文件约 14 KB，双击即用，无需安装、无需管理员权限）。
+
+也可以直接用仓库里的 [`dist/小米鼠标电量.exe`](dist/小米鼠标电量.exe)。
 
 ## 使用
 
@@ -82,3 +92,13 @@ build.cmd
 ## 许可证
 
 [MIT](LICENSE)
+
+## 更新记录
+
+### v1.0.1（2026-12-01）
+
+- 首个发布版本，适配 **小米电竞鼠标 2**（Mi Gaming Mouse 2，`VID_2717`/`PID_5111`）
+- 托盘数字图标显示电量，按电量着色（绿 ≥50% / 橙 20–49% / 红 <20% / 蓝 充电中）
+- 悬停 / 左键单击查看电量、充电状态、电池温度
+- 右键菜单：刷新电量、开机自动启动、关于、退出
+- 每 30 秒自动刷新；单实例；不联网；只读电量，不改鼠标任何设置

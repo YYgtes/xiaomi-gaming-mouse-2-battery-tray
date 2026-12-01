@@ -9,6 +9,13 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
+[assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
+[assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
+[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.1.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.0.1")]
+
 namespace MiMouseBattery
 {
     static class Program
@@ -203,6 +210,8 @@ namespace MiMouseBattery
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string AppName = "MiMouseBatteryTray";
+        const string AppVersion = "1.0.1";
+        const string RepoUrl = "https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray";
 
         readonly NotifyIcon tray = new NotifyIcon();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
@@ -231,6 +240,21 @@ namespace MiMouseBattery
             autoItem.Checked = IsAutoStart();
             autoItem.Click += delegate { SetAutoStart(autoItem.Checked); };
             menu.Items.Add(autoItem);
+
+            ToolStripMenuItem about = new ToolStripMenuItem("关于 · v" + AppVersion);
+            about.Click += delegate
+            {
+                MessageBox.Show(
+                    "小米鼠标电量托盘  v" + AppVersion + "\n\n" +
+                    "适配型号：小米电竞鼠标 2（Mi Gaming Mouse 2）\n" +
+                    "接收器：Mi Gaming Mouse 2 Receiver\n" +
+                    "USB ID：VID_2717 / PID_5111\n\n" +
+                    RepoUrl,
+                    "关于",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            };
+            menu.Items.Add(about);
 
             menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem exit = new ToolStripMenuItem("退出");
