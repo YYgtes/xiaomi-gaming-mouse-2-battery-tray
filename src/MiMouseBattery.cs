@@ -14,9 +14,9 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.1.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.4.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.1.4")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.2.0")]
 
 namespace MiMouseBattery
 {
@@ -502,7 +502,7 @@ namespace MiMouseBattery
         {
             Begin();
             W("=== 小米鼠标电量托盘 调试模式 ===");
-            W("程序版本 : 1.1.4");
+            W("程序版本 : 1.2.0");
             W("目标设备 : VID_2717 (Xiaomi) / 私有接口 Usage Page 0xFFEF / Report ID 5");
             if (!HidMi.IsOpen && !HidMi.Open())
             {
@@ -677,7 +677,7 @@ namespace MiMouseBattery
         public static int RunHelp()
         {
             Begin();
-            W("小米鼠标电量托盘 v1.1.4 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
+            W("小米鼠标电量托盘 v1.2.0 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
             W("");
             W("用法：");
             W("  小米鼠标电量.exe              正常启动，常驻托盘（默认）");
@@ -721,6 +721,7 @@ namespace MiMouseBattery
 
         IntPtr notify = IntPtr.Zero;
         public event EventHandler Changed;
+        public event EventHandler VisualChanged;   // 主题/配色变了，图标要重画
 
         public DeviceWatcher()
         {
@@ -747,6 +748,11 @@ namespace MiMouseBattery
             {
                 try { Changed(this, EventArgs.Empty); } catch { }
             }
+            // 0x001A = WM_SETTINGCHANGE，0x031A = WM_THEMECHANGED：任务栏明暗变了要换字色
+            if ((m.Msg == 0x001A || m.Msg == 0x031A) && VisualChanged != null)
+            {
+                try { VisualChanged(this, EventArgs.Empty); } catch { }
+            }
             base.WndProc(ref m);
         }
 
@@ -767,7 +773,7 @@ namespace MiMouseBattery
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         const string AppName = "MiMouseBatteryTray";
-        const string AppVersion = "1.1.4";
+        const string AppVersion = "1.2.0";
         const string IconFont = "Segoe UI Black";
         const string RepoUrl = "https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray";
 
@@ -885,6 +891,7 @@ namespace MiMouseBattery
             {
                 watcher = new DeviceWatcher();
                 watcher.Changed += delegate { OnDeviceChanged(); };
+                watcher.VisualChanged += delegate { UpdateUi(); };
             }
             catch { watcher = null; }
 
@@ -1046,7 +1053,7 @@ namespace MiMouseBattery
             }
         }
 
-        // 托盘图标：一只简化的小鼠标（胶囊身 + 滚轮），身上写剩余电量
+        // 托盘图标：只写数字，透明底，不再用底色区分。低于 20% 时字变红
         internal static Bitmap RenderIcon(int lvl, int st, bool ok, bool stale, int size)
         {
             Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
@@ -1056,44 +1063,18 @@ namespace MiMouseBattery
                 g.TextRenderingHint = TextRenderingHint.AntiAlias;
                 g.Clear(Color.Transparent);
 
-                Color body;
-                if (!ok) body = Color.FromArgb(120, 120, 120);
-                else if (st == 2) body = Color.FromArgb(28, 140, 255);
-                else if (lvl < 0) body = Color.FromArgb(120, 120, 120);
-                else if (lvl < LowBatteryThreshold) body = Color.FromArgb(225, 55, 50);
-                else if (lvl < 50) body = Color.FromArgb(238, 146, 16);
-                else body = Color.FromArgb(58, 165, 82);
-                if (ok && stale) body = Color.FromArgb(150, body);
-
-                float w = size * 0.78f;
-                float h = size * 0.96f;
-                float x = (size - w) / 2f;
-                float y = (size - h) / 2f;
-                float r = w * 0.44f;
-
-                using (GraphicsPath path = RoundRect(x, y, w, h, r))
-                using (SolidBrush brush = new SolidBrush(body))
-                {
-                    g.FillPath(brush, path);
-                }
-
-                // 滚轮：顶部一道小横杠，大尺寸才画，16px 下省略免得糊成一团
-                bool wheel = true;
-                if (wheel)
-                {
-                    float ww = w * 0.46f;
-                    float wh = Math.Max(1.5f, h * 0.10f);
-                    using (GraphicsPath wp = RoundRect(x + (w - ww) / 2f, y + h * (size >= 20 ? 0.10f : 0.055f), ww, wh, wh * 0.5f))
-                    using (SolidBrush wb = new SolidBrush(Color.FromArgb(210, 255, 255, 255)))
-                    {
-                        g.FillPath(wb, wp);
-                    }
-                }
+                bool lightBar = LightTaskbar();
+                Color fg;
+                if (!ok || lvl < 0)
+                    fg = lightBar ? Color.FromArgb(105, 105, 105) : Color.FromArgb(175, 175, 175);
+                else if (lvl < LowBatteryThreshold)
+                    fg = lightBar ? Color.FromArgb(196, 30, 30) : Color.FromArgb(255, 72, 72);
+                else
+                    fg = lightBar ? Color.FromArgb(26, 26, 26) : Color.FromArgb(245, 245, 245);
+                if (ok && stale) fg = Color.FromArgb(150, fg);
 
                 string text = !ok ? "?" : (lvl < 0 ? "--" : lvl.ToString());
-                RectangleF area = size >= 20
-                    ? new RectangleF(x + w * 0.07f, y + h * 0.28f, w * 0.86f, h * 0.66f)
-                    : new RectangleF(x + w * 0.08f, y + h * 0.16f, w * 0.84f, h * 0.78f);
+                RectangleF area = new RectangleF(0, 0, size, size);
 
                 Font font = null;
                 try
@@ -1103,12 +1084,13 @@ namespace MiMouseBattery
                     sf.LineAlignment = StringAlignment.Center;
                     sf.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
 
-                    float f = h * (size >= 20 ? 0.56f : 0.86f);
+                    float f = size * 1.05f;
                     while (true)
                     {
                         Font cand = new Font(IconFont, f, FontStyle.Bold, GraphicsUnit.Pixel);
                         SizeF sz = g.MeasureString(text, cand, new PointF(0, 0), sf);
-                        if ((sz.Width <= area.Width - 0.6f && sz.Height <= area.Height - 0.6f) || f <= 3.5f)
+                        float marginW = text.Length >= 3 ? Math.Max(3.2f, size * 0.24f) : 0.4f;
+                        if ((sz.Width <= size - marginW && sz.Height <= size + 0.5f) || f <= 3.5f)
                         {
                             font = cand;
                             break;
@@ -1117,7 +1099,7 @@ namespace MiMouseBattery
                         f -= 0.5f;
                     }
 
-                    using (SolidBrush tb = new SolidBrush(Color.White))
+                    using (SolidBrush tb = new SolidBrush(fg))
                     {
                         g.DrawString(text, font, tb, area, sf);
                     }
@@ -1129,6 +1111,22 @@ namespace MiMouseBattery
                 }
             }
             return bmp;
+        }
+
+        // 任务栏是浅色还是深色：决定数字用深色还是浅色，否则会跟任务栏糊在一起
+        static bool LightTaskbar()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                {
+                    if (k == null) return false;
+                    object v = k.GetValue("SystemUsesLightTheme");
+                    return v is int && (int)v == 1;
+                }
+            }
+            catch { return false; }
         }
 
         static GraphicsPath RoundRect(float x, float y, float w, float h, float r)
