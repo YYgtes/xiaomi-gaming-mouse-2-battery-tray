@@ -14,9 +14,9 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.1.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.2.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.1.2")]
+[assembly: System.Reflection.AssemblyVersion("1.1.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.3.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.3")]
 
 namespace MiMouseBattery
 {
@@ -502,7 +502,7 @@ namespace MiMouseBattery
         {
             Begin();
             W("=== 小米鼠标电量托盘 调试模式 ===");
-            W("程序版本 : 1.1.2");
+            W("程序版本 : 1.1.3");
             W("目标设备 : VID_2717 (Xiaomi) / 私有接口 Usage Page 0xFFEF / Report ID 5");
             if (!HidMi.IsOpen && !HidMi.Open())
             {
@@ -636,32 +636,37 @@ namespace MiMouseBattery
             string t = arg == null ? "" : arg.Trim().ToLowerInvariant();
             if (t == "" || t == "status" || t == "?")
             {
-                bool on = TrayApp.IsAutoStart();
-                W("开机自动启动：" + (on ? "已开启（菜单里会打勾）" : "未开启（菜单里不打勾）"));
+                bool hasValue = TrayApp.AutoStartRaw().Length > 0;
+                bool active = TrayApp.AutoStartActive();
+                byte[] blob = TrayApp.ApprovedBlob();
+                string state = !hasValue ? "未开启（菜单里不打勾）"
+                             : !active ? "已被禁用（StartupApproved 标记为 03，菜单里不打勾）"
+                             : "已开启（菜单里会打勾）";
+                W("开机自动启动：" + state);
                 W("注册表项    ：HKCU\\" + TrayApp.RunKeyPath + "\\" + TrayApp.RunValueName);
-                W("当前值      ：" + (on ? TrayApp.AutoStartRaw() : "（无）"));
-                if (on)
-                    W("任务管理器  ：" + (TrayApp.IsApprovedEnabled()
-                        ? "会列为「已启用」（StartupApproved 标记正常）"
-                        : "可能不显示（缺启用标记），执行 --autostart on 可修复"));
-                else
-                    W("任务管理器  ：未开启，启动列表里不会出现");
-                if (on && !TrayApp.AutoStartPointsHere())
+                W("当前值      ：" + (hasValue ? TrayApp.AutoStartRaw() : "（无）"));
+                W("启用标记    ：" + (blob == null
+                    ? (hasValue ? "（无，下次启动会自动补 02）" : "（无）")
+                    : (blob[0] == 0x02 ? "02 …（已启用）" : blob[0].ToString("X2") + " …（已被禁用）")));
+                if (!hasValue) W("任务管理器  ：未开启，启动列表里不会出现");
+                else if (!active) W("任务管理器  ：显示为「已禁用」（你自己关的，程序不会擅自改回来）");
+                else W("任务管理器  ：会列为「已启用」");
+                if (hasValue && !TrayApp.AutoStartPointsHere())
                     W("注意        ：该项指向的不是当前这个 exe，菜单打开时会自动改回当前路径");
                 return 0;
             }
             if (t == "on" || t == "1" || t == "true")
             {
                 TrayApp.SetAutoStart(true);
-                bool ok = TrayApp.AutoStartPointsHere();
+                bool ok = TrayApp.AutoStartActive() && TrayApp.AutoStartPointsHere();
                 W("开机自动启动：" + (ok ? "已开启" : "开启失败"));
                 return ok ? 0 : 1;
             }
             if (t == "off" || t == "0" || t == "false")
             {
                 TrayApp.SetAutoStart(false);
-                bool ok = !TrayApp.IsAutoStart();
-                W("开机自动启动：" + (ok ? "已关闭" : "关闭失败"));
+                bool ok = TrayApp.AutoStartRaw().Length == 0 && TrayApp.ApprovedBlob() == null;
+                W("开机自动启动：" + (ok ? "已关闭（Run 值与启用标记都已删除）" : "关闭失败"));
                 return ok ? 0 : 1;
             }
             E("用法：--autostart            查看是否开启");
@@ -672,7 +677,7 @@ namespace MiMouseBattery
         public static int RunHelp()
         {
             Begin();
-            W("小米鼠标电量托盘 v1.1.2 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
+            W("小米鼠标电量托盘 v1.1.3 —— 小米电竞鼠标 2（Mi Gaming Mouse 2）任务栏电量 / DPI / 回报率");
             W("");
             W("用法：");
             W("  小米鼠标电量.exe              正常启动，常驻托盘（默认）");
@@ -762,7 +767,7 @@ namespace MiMouseBattery
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
         const string AppName = "MiMouseBatteryTray";
-        const string AppVersion = "1.1.2";
+        const string AppVersion = "1.1.3";
         const string RepoUrl = "https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray";
 
         internal static string RunKeyPath { get { return RunKey; } }
@@ -802,16 +807,22 @@ namespace MiMouseBattery
             menu.Items.Add(tuning);
 
             autoItem = new ToolStripMenuItem("开机自动启动");
-            autoItem.Checked = IsAutoStart();
-            autoItem.Click += delegate { SetAutoStart(autoItem.Checked); autoItem.Checked = IsAutoStart(); };
+            autoItem.CheckOnClick = true;                 // 点击要能自己翻转勾，否则永远取消不掉
+            autoItem.Checked = AutoStartActive();
+            autoItem.Click += delegate
+            {
+                // 以注册表真实状态为准：当前是开的就关，是关的就开
+                SetAutoStart(!AutoStartActive());
+                autoItem.Checked = AutoStartActive();
+            };
             menu.Items.Add(autoItem);
 
             // 每次打开菜单都按注册表里的真实状态重画勾选，避免状态过期
             menu.Opening += delegate
             {
-                autoItem.Checked = IsAutoStart();
-                if (autoItem.Checked && !AutoStartPointsHere()) RepairAutoStartPath();
-                if (autoItem.Checked && !IsApprovedEnabled()) MarkApproved(true);
+                if (AutoStartRaw().Length > 0 && !AutoStartPointsHere()) RepairAutoStartPath();
+                if (AutoStartRaw().Length > 0) MarkApprovedIfMissing();
+                autoItem.Checked = AutoStartActive();
             };
 
             ToolStripMenuItem about = new ToolStripMenuItem("关于 · v" + AppVersion);
@@ -848,8 +859,8 @@ namespace MiMouseBattery
             tray.ContextMenuStrip = menu;
 
             // 自启项指向旧路径（程序被移动过）时，启动后就顺手修回当前路径
-            if (IsAutoStart() && !AutoStartPointsHere()) RepairAutoStartPath();
-            if (IsAutoStart() && !IsApprovedEnabled()) MarkApproved(true);
+            if (AutoStartRaw().Length > 0 && !AutoStartPointsHere()) RepairAutoStartPath();
+            if (AutoStartRaw().Length > 0) MarkApprovedIfMissing();
             tray.Text = "正在读取电量…";
             tray.Icon = BuildIcon(-1, -1, false, false);
             tray.Visible = true;
@@ -1111,7 +1122,7 @@ namespace MiMouseBattery
                     if (k.GetValue(AppName) == null) return;
                     k.SetValue(AppName, CurrentCommand());
                 }
-                MarkApproved(true);
+                MarkApprovedIfMissing();
             }
             catch { }
         }
@@ -1139,16 +1150,37 @@ namespace MiMouseBattery
 
         internal static bool IsApprovedEnabled()
         {
+            byte[] b = ApprovedBlob();
+            return b != null && b.Length > 0 && b[0] == 0x02;
+        }
+
+        internal static byte[] ApprovedBlob()
+        {
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(ApprovedKey))
                 {
-                    if (k == null) return false;
-                    byte[] b = k.GetValue(AppName) as byte[];
-                    return b != null && b.Length > 0 && b[0] == 0x02;
+                    if (k == null) return null;
+                    return k.GetValue(AppName) as byte[];
                 }
             }
-            catch { return false; }
+            catch { return null; }
+        }
+
+        // 真正「会不会开机启动」：Run 值存在，且没有被任务管理器/设置标记成禁用（03）
+        internal static bool AutoStartActive()
+        {
+            if (AutoStartRaw().Length == 0) return false;
+            byte[] b = ApprovedBlob();
+            if (b != null && b.Length > 0 && b[0] != 0x02) return false;  // 03 = 已被禁用
+            return true;
+        }
+
+        // 只在缺少标记时补一个「启用」，绝不覆盖 03（否则用户在任务管理器里禁用会被程序改回来）
+        internal static void MarkApprovedIfMissing()
+        {
+            if (ApprovedBlob() != null) return;
+            MarkApproved(true);
         }
 
         internal static void SetAutoStart(bool on)
