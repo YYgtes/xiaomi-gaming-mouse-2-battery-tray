@@ -14,9 +14,9 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.3.0")]
 
 namespace MiMouseBattery
 {
@@ -502,7 +502,7 @@ namespace MiMouseBattery
         {
             Begin();
             W("=== 小米鼠标电量托盘 调试模式 ===");
-            W("程序版本 : 1.2.0");
+            W("程序版本 : 1.3.0");
             W("目标设备 : VID_2717 (Xiaomi) / 私有接口 Usage Page 0xFFEF / Report ID 5");
             if (!HidMi.IsOpen && !HidMi.Open())
             {
@@ -878,7 +878,7 @@ namespace MiMouseBattery
                 if (e.Button == MouseButtons.Left) ShowBalloon();
             };
 
-            timer.Interval = 30000;
+            timer.Interval = 10000;
             timer.Tick += delegate { if (!Connected) StartProbe(); else RefreshNow(false); };
             timer.Start();
 
@@ -937,19 +937,45 @@ namespace MiMouseBattery
         }
 
         void RefreshNow(bool manual)
-        {            int l, s, t;
+        {
+            int l, s, t;
             BatteryState st;
+            bool wasConnected = Connected;
+            int prevLevel = level;
             bool ok = HidMi.TryReadBattery(out l, out s, out t, out st);
             state = st;
             if (ok)
             {
+                // 刚连上（尤其从关机状态唤醒）的头一包常是占位值，实测会出现先跳 100% 再回真实电量。
+                // 所以读数可疑时多读两遍，等它稳定了再显示，避免任务栏上闪一下假数字。
+                bool suspect = !wasConnected
+                    || (prevLevel >= 0 && l > prevLevel + 15)
+                    || (l == 100 && prevLevel >= 0 && prevLevel < 95);
+                if (suspect)
+                {
+                    int tries = (!wasConnected && l == 100) ? 5 : 2;
+                    for (int i = 0; i < tries; i++)
+                    {
+                        Thread.Sleep(400);
+                        int l2, s2, t2;
+                        BatteryState st2;
+                        if (!HidMi.TryReadBattery(out l2, out s2, out t2, out st2) || st2 != BatteryState.Ok) continue;
+                        bool moved = l2 != l;
+                        l = l2;
+                        s = s2;
+                        t = t2;
+                        if (!moved) break;   // 两次读数一致就认为稳定了
+                    }
+                }
                 level = l;
                 status = s;
                 temp = t;
                 lastGood = DateTime.Now;
+                if (!wasConnected) probeIndex = 0;
             }
-            // 读不到时把轮询缩短到 5 秒，换模式 / 唤醒后能尽快自己恢复；正常时仍是 30 秒
-            int want = ok ? 30000 : 5000;
+            // 读不到时轮询缩到 2.5 秒，鼠标一开机就能马上读到；正常时 10 秒一读，
+            // 这样关机/开机之间最多也就 10 秒的空档，不必干等半分钟。
+            int want = ok ? 10000 : 2500;
             if (timer.Interval != want) timer.Interval = want;
             CheckLowBattery();
             UpdateUi();
