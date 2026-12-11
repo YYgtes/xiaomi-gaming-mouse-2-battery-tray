@@ -14,7 +14,7 @@
 
 [![下载最新版](https://img.shields.io/github/v/release/YYgtes/xiaomi-gaming-mouse-2-battery-tray?label=%E4%B8%8B%E8%BD%BD%E6%9C%80%E6%96%B0%E7%89%88&style=for-the-badge&logo=windows&logoColor=white&color=2ea44f)](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases/latest)
 
-> 直接点上面的绿色按钮进 Releases 页，下载 `MiMouseBattery-v1.2.1.exe` 双击即用（单文件、免安装、不联网）。
+> 直接点上面的绿色按钮进 Releases 页，下载 `MiMouseBattery-v1.2.3.exe` 双击即用（单文件、免安装、不联网）。
 > 想看全部历史版本 → [Releases](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases)
 
 ## English
@@ -72,7 +72,7 @@
 
 ## 下载
 
-到 [**Releases**](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases/latest) 下载 `MiMouseBattery-v1.1.4.exe`（单文件约 35 KB，双击即用，无需安装、无需管理员权限）。
+到 [**Releases**](https://github.com/YYgtes/xiaomi-gaming-mouse-2-battery-tray/releases/latest) 下载 `MiMouseBattery-v1.2.3.exe`（单文件约 43 KB，双击即用，无需安装、无需管理员权限）。
 
 也可以直接用仓库里的 [`dist/小米鼠标电量.exe`](dist/小米鼠标电量.exe)。
 
@@ -212,6 +212,15 @@ Windows 11 默认把新程序的托盘图标收进「隐藏的图标」。点任
 [MIT](LICENSE)
 
 ## 更新记录
+
+### v1.2.3（2026-12-11）
+
+- 修**句柄泄露**：`SetupDiGetClassDevs` 返回的设备信息集句柄漏了 `SetupDiDestroyDeviceInfoList`，鼠标没连上时每轮探测都会漏 4 个左右；长时间挂机（尤其鼠标关机过夜）任务管理器里句柄数能涨到几十万
+  - 实测：鼠标未连接、探测 40 轮，旧版句柄 +170，修复后 +7（正常噪声），鼠标在线时 +0
+  - 实测：旧版挂机约 12 小时句柄 285,013；修复版挂机 1 分钟稳定在 312 左右
+- 退出时补上设备通知的 `UnregisterDeviceNotification` 和托盘图标的释放，进程结束后不再残留句柄
+- 设置窗口标题字体随窗口关闭释放，反复开关不再累积 GDI 对象
+- 顺带把设备路径的临时内存改成 `try/finally` 释放，枚举中途异常也不会漏
 
 ### v1.2.2（2026-12-01）
 

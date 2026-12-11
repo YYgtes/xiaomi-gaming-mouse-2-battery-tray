@@ -14,9 +14,9 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("小米鼠标电量托盘")]
 [assembly: System.Reflection.AssemblyDescription("小米电竞鼠标 2（Mi Gaming Mouse 2，VID_2717/PID_5111）电量任务栏显示")]
 [assembly: System.Reflection.AssemblyProduct("MiMouseBatteryTray")]
-[assembly: System.Reflection.AssemblyVersion("1.2.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.2.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.2.2")]
+[assembly: System.Reflection.AssemblyVersion("1.2.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.3.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.2.3")]
 
 namespace MiMouseBattery
 {
@@ -192,6 +192,8 @@ namespace MiMouseBattery
         static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
         [DllImport("kernel32.dll")]
         static extern bool CloseHandle(IntPtr h);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr h);
 
         static IntPtr handle = IntPtr.Zero;
         static byte preferredDev = 1;
@@ -216,36 +218,53 @@ namespace MiMouseBattery
             SP_DEVICE_INTERFACE_DATA did = new SP_DEVICE_INTERFACE_DATA();
             did.cbSize = Marshal.SizeOf(did);
             IntPtr set = SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, 0x12);
-            for (int i = 0; i < 400; i++)
+            if (set == IntPtr.Zero || set.ToInt64() == -1) return false;
+            // 这个 HDEVINFO 必须销毁，否则每轮探测都会漏掉一个设备信息集句柄
+            try
             {
-                if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref hidGuid, i, ref did)) break;
-                int required = 0;
-                IntPtr mem = Marshal.AllocHGlobal(2048);
-                Marshal.WriteInt32(mem, 0, 8);
-                bool gotDetail = SetupDiGetDeviceInterfaceDetail(set, ref did, mem, 2048, ref required, IntPtr.Zero);
-                string path = gotDetail ? Marshal.PtrToStringUni((IntPtr)(mem.ToInt64() + 4)) : null;
-                Marshal.FreeHGlobal(mem);
-                if (path == null) continue;
-                if (path.IndexOf("vid_2717", StringComparison.OrdinalIgnoreCase) < 0) continue;
-
-                IntPtr h = CreateFile(path, 0x80000000 | 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
-                if (h == IntPtr.Zero || h.ToInt64() == -1) continue;
-
-                IntPtr pp;
-                if (!HidD_GetPreparsedData(h, out pp)) { CloseHandle(h); continue; }
-                HIDP_CAPS caps = new HIDP_CAPS();
-                HidP_GetCaps(pp, ref caps);
-                HidD_FreePreparsedData(pp);
-
-                if (caps.UsagePage == 0xFFEF && caps.FeatureReportByteLength == PacketSize)
+                for (int i = 0; i < 400; i++)
                 {
-                    handle = h;
-                    StringBuilder sb = new StringBuilder(256);
-                    HidD_GetProductString(h, sb, 256);
-                    if (sb.Length > 0) DeviceName = sb.ToString().Replace("Receiver", "").Trim();
-                    return true;
+                    if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref hidGuid, i, ref did)) break;
+                    int required = 0;
+                    IntPtr mem = Marshal.AllocHGlobal(2048);
+                    bool gotDetail;
+                    string path;
+                    try
+                    {
+                        Marshal.WriteInt32(mem, 0, 8);
+                        gotDetail = SetupDiGetDeviceInterfaceDetail(set, ref did, mem, 2048, ref required, IntPtr.Zero);
+                        path = gotDetail ? Marshal.PtrToStringUni((IntPtr)(mem.ToInt64() + 4)) : null;
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(mem);
+                    }
+                    if (path == null) continue;
+                    if (path.IndexOf("vid_2717", StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                    IntPtr h = CreateFile(path, 0x80000000 | 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                    if (h == IntPtr.Zero || h.ToInt64() == -1) continue;
+
+                    IntPtr pp;
+                    if (!HidD_GetPreparsedData(h, out pp)) { CloseHandle(h); continue; }
+                    HIDP_CAPS caps = new HIDP_CAPS();
+                    HidP_GetCaps(pp, ref caps);
+                    HidD_FreePreparsedData(pp);
+
+                    if (caps.UsagePage == 0xFFEF && caps.FeatureReportByteLength == PacketSize)
+                    {
+                        handle = h;
+                        StringBuilder sb = new StringBuilder(256);
+                        HidD_GetProductString(h, sb, 256);
+                        if (sb.Length > 0) DeviceName = sb.ToString().Replace("Receiver", "").Trim();
+                        return true;
+                    }
+                    CloseHandle(h);
                 }
-                CloseHandle(h);
+            }
+            finally
+            {
+                SetupDiDestroyDeviceInfoList(set);
             }
             return false;
         }
@@ -804,6 +823,8 @@ namespace MiMouseBattery
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr RegisterDeviceNotification(IntPtr hRecipient, IntPtr notificationFilter, int flags);
+        [DllImport("user32.dll")]
+        static extern bool UnregisterDeviceNotification(IntPtr handle);
         [DllImport("hid.dll")]
         static extern void HidD_GetHidGuid(out Guid g);
 
@@ -846,6 +867,16 @@ namespace MiMouseBattery
 
         public void Dispose()
         {
+            // 先注销设备通知再销毁窗口，避免通知句柄留到进程结束
+            try
+            {
+                if (notify != IntPtr.Zero)
+                {
+                    UnregisterDeviceNotification(notify);
+                    notify = IntPtr.Zero;
+                }
+            }
+            catch { }
             try { if (Handle != IntPtr.Zero) DestroyHandle(); } catch { }
         }
     }
@@ -992,6 +1023,7 @@ namespace MiMouseBattery
                 retry.Stop();
                 tray.Visible = false;
                 tray.Dispose();
+                if (currentIcon != null) { currentIcon.Dispose(); currentIcon = null; }
                 if (watcher != null) watcher.Dispose();
                 HidMi.Close();
                 ExitThread();
@@ -1455,6 +1487,8 @@ namespace MiMouseBattery
         readonly Label rateNow = new Label();
         readonly Label hint = new Label();
 
+        readonly Font headFont;
+
         HidMi.DpiInfo info;
         readonly HidMi.DpiLevel[] levels = new HidMi.DpiLevel[MaxLevels];
         HidMi.RateInfo rate;
@@ -1472,7 +1506,8 @@ namespace MiMouseBattery
             BackColor = Color.White;
 
             head.SetBounds(14, 12, 402, 24);
-            head.Font = new Font(Font, FontStyle.Bold);
+            headFont = new Font(Font, FontStyle.Bold);
+            head.Font = headFont;
             Controls.Add(head);
 
             GroupBox dpiGroup = new GroupBox();
@@ -1536,6 +1571,12 @@ namespace MiMouseBattery
             Controls.Add(close);
 
             LoadState();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing && headFont != null) headFont.Dispose();
         }
 
         void LoadState()
